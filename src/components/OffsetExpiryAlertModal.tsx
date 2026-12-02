@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { CalendarDays, Clock3 } from 'lucide-react-native';
 
 import { fetchOffsetHistory, type BalanceHistoryItem } from '../services/balanceHistory';
@@ -8,6 +9,14 @@ type OffsetExpiryAlertModalProps = {
   userId?: string | null;
   employeeId?: string | null;
 };
+
+function getAcknowledgedOffsetKey(userId: string) {
+  return `acknowledged_offset_expiry_v1_${userId}`;
+}
+
+function getCreditAckId(item: BalanceHistoryItem) {
+  return `${item.id}_${item.expiresAt ?? ''}`;
+}
 
 function formatDate(value?: string | null) {
   if (!value) return 'soon';
@@ -42,14 +51,32 @@ export function OffsetExpiryAlertModal({ userId, employeeId }: OffsetExpiryAlert
 
     (async () => {
       try {
-        const history = await fetchOffsetHistory(userId, employeeId ?? undefined);
+        const [history, rawAck] = await Promise.all([
+          fetchOffsetHistory(userId, employeeId ?? undefined),
+          AsyncStorage.getItem(getAcknowledgedOffsetKey(userId)).catch(() => null),
+        ]);
+        const acknowledgedSet = new Set<string>();
+        if (rawAck) {
+          try {
+            const parsed = JSON.parse(rawAck);
+            if (Array.isArray(parsed)) {
+              for (const k of parsed) {
+                if (typeof k === 'string') acknowledgedSet.add(k);
+              }
+            }
+          } catch {
+            // ignore malformed JSON
+          }
+        }
+
         const expiringCredit = history
           .filter((item) => (
             item.amount > 0 &&
             (item.remainingAmount ?? item.amount) > 0 &&
             item.expiresAt &&
             typeof item.remainingDays === 'number' &&
-            item.remainingDays <= 30
+            item.remainingDays <= 30 &&
+            !acknowledgedSet.has(getCreditAckId(item))
           ))
           .sort((left, right) => (left.remainingDays ?? 999) - (right.remainingDays ?? 999))[0] ?? null;
 
@@ -63,6 +90,36 @@ export function OffsetExpiryAlertModal({ userId, employeeId }: OffsetExpiryAlert
       cancelled = true;
     };
   }, [userId, employeeId]);
+
+  const handleAcknowledge = useCallback(async () => {
+    const current = credit;
+    setCredit(null);
+    if (!current || !userId) return;
+    try {
+      const storageKey = getAcknowledgedOffsetKey(userId);
+      const rawAck = await AsyncStorage.getItem(storageKey);
+      const ackList: string[] = [];
+      if (rawAck) {
+        try {
+          const parsed = JSON.parse(rawAck);
+          if (Array.isArray(parsed)) {
+            for (const k of parsed) {
+              if (typeof k === 'string') ackList.push(k);
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+      const ackId = getCreditAckId(current);
+      if (!ackList.includes(ackId)) {
+        ackList.push(ackId);
+        await AsyncStorage.setItem(storageKey, JSON.stringify(ackList));
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [credit, userId]);
 
   if (!credit || !credit.expiresAt || credit.remainingDays === undefined || credit.remainingDays === null) {
     return null;
@@ -96,7 +153,7 @@ export function OffsetExpiryAlertModal({ userId, employeeId }: OffsetExpiryAlert
           </View>
 
           <View style={styles.actionsRow}>
-            <Pressable style={[styles.primaryButton, { backgroundColor: tone.color }]} onPress={() => setCredit(null)}>
+            <Pressable style={[styles.primaryButton, { backgroundColor: tone.color }]} onPress={() => void handleAcknowledge()}>
               <Text style={styles.primaryButtonText}>Got it</Text>
             </Pressable>
             <Pressable style={styles.secondaryButton} onPress={() => setCredit(null)}>

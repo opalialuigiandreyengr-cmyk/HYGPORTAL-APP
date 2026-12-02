@@ -689,16 +689,21 @@ function DashboardQuickActionCard({
   Icon,
   cardWidth,
   cardHeight,
-}: QuickActionItem & { cardWidth?: number; cardHeight?: number }) {
+  fillWidth = false,
+}: QuickActionItem & { cardWidth?: number; cardHeight?: number; fillWidth?: boolean }) {
   const currentHeight = cardHeight || cardWidth || 108;
   const iconSize = Math.round(currentHeight * 0.38);
 
   return (
-    <View style={styles.quickActionCardWrapper}>
+    <View style={[styles.quickActionCardWrapper, fillWidth ? styles.quickActionCardWrapperFlex : null]}>
       <Pressable
         style={({ pressed }) => [
           styles.quickActionCard,
-          cardWidth ? { width: cardWidth, height: currentHeight } : null,
+          fillWidth
+            ? { width: '100%', height: currentHeight }
+            : cardWidth
+              ? { width: cardWidth, height: currentHeight }
+              : null,
           !onPress ? styles.quickActionDisabled : null,
           pressed ? styles.quickActionPressed : null,
         ]}
@@ -739,8 +744,8 @@ function DashboardQuickActionCarousel({
   actions: QuickActionItem[];
 }) {
   const { width } = useWindowDimensions();
-  const gap = 8;
-  const isWide = width >= 540;
+  const isWide = width >= 600;
+  const gap = isWide ? 12 : 8;
 
   // Sized dynamically so exactly 3 buttons fit cleanly and center on phone screens
   const cardWidth = useMemo(() => {
@@ -749,9 +754,9 @@ function DashboardQuickActionCarousel({
     }
     const available = width - spacing.md * 2 - gap * 2;
     return Math.max(94, Math.floor(available / 3));
-  }, [width, isWide]);
+  }, [width, isWide, gap]);
 
-  const cardHeight = cardWidth;
+  const cardHeight = isWide ? 112 : cardWidth;
 
   // Symmetric side padding ensures the 3 cards sit precisely at the center of the viewport
   const sidePadding = useMemo(() => {
@@ -759,7 +764,7 @@ function DashboardQuickActionCarousel({
       return spacing.md;
     }
     return Math.max(spacing.md, Math.floor((width - (cardWidth * 3 + gap * 2)) / 2));
-  }, [width, cardWidth, isWide]);
+  }, [width, cardWidth, isWide, gap]);
 
   const snapInterval = cardWidth + gap;
 
@@ -768,6 +773,21 @@ function DashboardQuickActionCarousel({
     const maxSnapIndex = Math.max(0, actions.length - 3);
     return Array.from({ length: maxSnapIndex + 1 }, (_, i) => i * snapInterval);
   }, [actions.length, snapInterval]);
+
+  if (isWide) {
+    return (
+      <View style={[styles.quickActionWideGrid, { gap }]}>
+        {actions.map((item) => (
+          <DashboardQuickActionCard
+            key={item.id}
+            {...item}
+            cardHeight={cardHeight}
+            fillWidth
+          />
+        ))}
+      </View>
+    );
+  }
 
   return (
     <ScrollView
@@ -1309,6 +1329,12 @@ const styles = StyleSheet.create({
     marginHorizontal: -spacing.md,
     marginBottom: spacing.sm,
   },
+  quickActionWideGrid: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    paddingVertical: 3,
+    marginBottom: spacing.sm,
+  },
   quickActionCarouselContent: {
     paddingHorizontal: spacing.md,
     flexDirection: 'row',
@@ -1323,6 +1349,10 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.16,
     shadowRadius: 5,
     elevation: 3,
+  },
+  quickActionCardWrapperFlex: {
+    flex: 1,
+    minWidth: 0,
   },
   quickActionCard: {
     width: 96,

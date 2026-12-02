@@ -796,15 +796,6 @@ export function ApplyEsarfScreen({
       }
       return;
     }
-    if (isPreApprovedMode && isEventPassedOrDone(event)) {
-      const msg = 'This event or activity has already passed. For past events, please file using regular Apply ESARF.';
-      if (onToast) {
-        onToast({ tone: 'warning', title: 'Event Already Passed', message: msg });
-      } else {
-        platformAlert('Event Already Passed', msg);
-      }
-      return;
-    }
 
     setEntries((prev) => {
       const next = [...prev];
@@ -1908,11 +1899,7 @@ export function ApplyEsarfScreen({
           errors[`entry_${i}_dateTo`] = `Request #${num}: ESARF date range can only be for a single day or two consecutive days (e.g., overnight overtime).`;
         }
         const todayStr = formatDateInput(new Date());
-        if (isPreApprovedMode) {
-          if (entry.dateFrom && entry.dateFrom < todayStr) {
-            errors[`entry_${i}_dateFrom`] = `Request #${num}: Pre-approved OT must be scheduled for today or a future date.`;
-          }
-        } else {
+        if (!isPreApprovedMode) {
           const isEntryUseOffset = transKeys.includes('use_offset');
           const isEntryObAlone = isObAloneTransaction(entry.transaction);
           const hasFutureDate = Boolean(
@@ -3401,7 +3388,7 @@ export function ApplyEsarfScreen({
                       <Text style={styles.preApprovedGuideStepBadgeText}>1</Text>
                     </View>
                     <Text style={styles.preApprovedGuideStepText}>
-                      <Text style={styles.preApprovedGuideStepBold}>Submit for Pre-Approval:</Text> Submit your Pre-approved OT request ahead of time for your approver&apos;s approval.
+                      <Text style={styles.preApprovedGuideStepBold}>Submit for Pre-Approval:</Text> Submit your Pre-approved OT request ahead of time—or for previous dates you missed—for your approver&apos;s approval.
                     </Text>
                   </View>
                   <View style={styles.preApprovedGuideStepItem}>
@@ -5244,13 +5231,11 @@ export function ApplyEsarfScreen({
                 const isEntryObAlone = isObAloneTransaction(currentEntry?.transaction);
                 const allowFutureDates = isPreApprovedMode || isEntryUseOffset || isEntryObAlone || entryTransKeys.length === 0;
                 const todayStr = formatDateInput(new Date());
-                const minDate = isPreApprovedMode ? todayStr : undefined;
                 return (
                   <DateRangePickerModal
                     key={`esarf-date-range-${activeDateChoiceIndex}-${currentEntry?.id || activeDateChoiceIndex}`}
                     visible
                     allowFutureDates={allowFutureDates}
-                    minDate={minDate}
                     initialStartDate={currentEntry?.dateFrom || ''}
                     initialEndDate={isEntryUseOffset ? currentEntry?.dateFrom || '' : currentEntry?.dateTo || ''}
                     maxRangeDays={isEntryUseOffset ? 1 : 2}
@@ -5421,7 +5406,7 @@ export function ApplyEsarfScreen({
                         </View>
                         <Text style={styles.eventModalSubtitle}>
                           {isPreApprovedMode
-                            ? 'Schedule ahead of time for upcoming events or activities.'
+                            ? 'Select an upcoming or past event or activity for your Pre-approved OT.'
                             : 'Select an event or activity that you attended.'}
                         </Text>
                       </View>
@@ -5493,8 +5478,8 @@ export function ApplyEsarfScreen({
 
                         // Sort: selectable events first, followed by disabled events
                         const sorted = [...filtered].sort((a, b) => {
-                          const aClickable = isPreApprovedMode ? !isEventPassedOrDone(a) : (isEntryObAlone ? true : isEventPassedOrDone(a));
-                          const bClickable = isPreApprovedMode ? !isEventPassedOrDone(b) : (isEntryObAlone ? true : isEventPassedOrDone(b));
+                          const aClickable = isPreApprovedMode || isEntryObAlone ? true : isEventPassedOrDone(a);
+                          const bClickable = isPreApprovedMode || isEntryObAlone ? true : isEventPassedOrDone(b);
                           if (aClickable && !bClickable) return -1;
                           if (!aClickable && bClickable) return 1;
                           return 0;
@@ -5503,7 +5488,7 @@ export function ApplyEsarfScreen({
                         return sorted.map((ev) => {
                           const isEvent = ev.type?.toLowerCase() === 'event';
                           const isPassed = isEventPassedOrDone(ev);
-                          const isClickable = isPreApprovedMode ? !isPassed : (isEntryObAlone ? true : isPassed);
+                          const isClickable = isPreApprovedMode || isEntryObAlone ? true : isPassed;
                           const statusTagLabel = isPassed ? 'ALREADY ENDED' : 'UPCOMING';
 
                           return (
@@ -5516,10 +5501,8 @@ export function ApplyEsarfScreen({
                               ]}
                               onPress={() => {
                                 if (!isClickable) {
-                                  const title = isPreApprovedMode ? 'Event Already Ended' : 'Event Not Yet Ended';
-                                  const message = isPreApprovedMode
-                                    ? 'This event or activity has already ended. For past events, please file using regular Apply ESARF.'
-                                    : 'In Apply ESARF, you cannot select events or activities ahead of time. You can only select events that have already passed or ended (unless the transaction type is OB alone). For upcoming events, please use Apply Pre-approved OT.';
+                                  const title = 'Event Not Yet Ended';
+                                  const message = 'In Apply ESARF, you cannot select events or activities ahead of time. You can only select events that have already passed or ended (unless the transaction type is OB alone). For upcoming events, please use Apply Pre-approved OT.';
                                   if (onToast) {
                                     onToast({ tone: 'warning', title, message });
                                   } else {
@@ -5642,8 +5625,8 @@ export function ApplyEsarfScreen({
 
 const preApprovedSubmissionNotes = [
   {
-    title: 'Schedule Ahead of Time',
-    description: 'Pre-approved OT must be filed for today or a future date before rendering overtime. Past dates are not allowed on this screen.',
+    title: 'Flexible Date Filing',
+    description: 'Pre-approved OT can be filed ahead of time for today or a future date, as well as for previous dates if you forgot to apply beforehand.',
   },
   {
     title: 'Overtime (OT) Only',

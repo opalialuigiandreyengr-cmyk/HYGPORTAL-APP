@@ -166,8 +166,8 @@ async function fetchWithSWR<T>(
 // Cache keys
 const SWR_KEY_STORES = 'swr_portal_active_stores_v2';
 const SWR_KEY_CANDIDATES = 'swr_portal_candidates_master_v3';
-const SWR_PREFIX_WORKFLOW = 'swr_portal_store_workflow_v5_';
-const AUTH_WORKFLOW_STORAGE_PREFIX = 'auth_portal_workflow_v2_';
+const SWR_PREFIX_WORKFLOW = 'swr_portal_store_workflow_v6_';
+const AUTH_WORKFLOW_STORAGE_PREFIX = 'auth_portal_workflow_v3_';
 
 /**
  * Loads the persisted authoritative workflow for an employee and store.
@@ -412,7 +412,7 @@ export async function loadPortalStores(): Promise<PortalStore[]> {
 
       return null;
     },
-    30 * 60 * 1000, // 30 mins fresh
+    15 * 60 * 1000, // 15 mins fresh
     (stores) => Array.isArray(stores) && stores.length > 0,
   );
 
@@ -1088,7 +1088,7 @@ export async function loadStoreApprovalWorkflow(
 
       return null;
     },
-    2 * 60 * 60 * 1000, // 2 hours fresh TTL
+    5 * 60 * 1000, // 5 minutes fresh TTL so admin route/approver updates take effect promptly
     (steps) => Array.isArray(steps) && steps.length > 0,
   );
 
@@ -1221,7 +1221,7 @@ export async function loadApproverCandidates(searchQuery?: string): Promise<Appr
 
       return null;
     },
-    45 * 60 * 1000, // 45 mins fresh
+    10 * 60 * 1000, // 10 mins fresh
     (candidates) => Array.isArray(candidates) && candidates.length > 0,
   );
 

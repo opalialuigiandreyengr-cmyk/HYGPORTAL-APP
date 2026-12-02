@@ -547,10 +547,12 @@ const styles = StyleSheet.create({
     marginBottom: spacing.sm,
   },
   logoFrame: {
-    width: 82,
-    height: 58,
+    paddingHorizontal: 12,
+    paddingVertical: 2,
     borderRadius: radius.md,
-    backgroundColor: colors.brand.white,
+    backgroundColor: colors.brand.gold,
+    borderWidth: 2,
+    borderColor: colors.brand.white,
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: spacing.sm,
@@ -558,7 +560,7 @@ const styles = StyleSheet.create({
   },
   logo: {
     width: 76,
-    height: 52,
+    height: 48,
   },
   brandText: {
     flex: 1,

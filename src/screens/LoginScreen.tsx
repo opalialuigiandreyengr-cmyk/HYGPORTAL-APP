@@ -1,7 +1,7 @@
 import { StatusBar } from 'expo-status-bar';
 import { type ReactNode, useEffect, useState } from 'react';
 import { Image, Keyboard, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
-import { CalendarCheck, Download, Eye, EyeOff, FileCheck2, Fingerprint, LockKeyhole, Mail, ShieldCheck, Smartphone, X } from 'lucide-react-native';
+import { CalendarCheck, Download, Eye, EyeOff, FileCheck2, Fingerprint, LockKeyhole, Mail, ShieldCheck, Smartphone, User, X } from 'lucide-react-native';
 
 import { AppScreen, Card, IconTextField, PrimaryButton } from '../components/ui';
 import { colors, fontWeights, radius, spacing, typography } from '../theme';
@@ -244,7 +244,7 @@ export function LoginScreen({
 
           <IconTextField
             label="Username"
-            icon={<Mail size={17} color={colors.muted} strokeWidth={2.5} />}
+            icon={<User size={17} color={colors.muted} strokeWidth={2.5} />}
             error={emailError}
             inputProps={{
               value: email,
@@ -506,10 +506,12 @@ const styles = StyleSheet.create({
     marginBottom: spacing.sm,
   },
   logoFrame: {
-    width: 82,
-    height: 58,
+    paddingHorizontal: 12,
+    paddingVertical: 2,
     borderRadius: radius.md,
-    backgroundColor: colors.brand.white,
+    backgroundColor: colors.brand.gold,
+    borderWidth: 2,
+    borderColor: colors.brand.white,
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: spacing.sm,
@@ -517,7 +519,7 @@ const styles = StyleSheet.create({
   },
   logo: {
     width: 76,
-    height: 52,
+    height: 48,
   },
   brandText: {
     flex: 1,

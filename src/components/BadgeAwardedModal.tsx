@@ -23,7 +23,8 @@ import {
   Trophy,
 } from 'lucide-react-native';
 
-import { getCacheJSON, setCacheJSON } from '../lib/localCache';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { getCacheJSON } from '../lib/localCache';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { loadEmployeeBadges, type EarnedBadgeItem } from '../services/badges';
 import { colors, spacing } from '../theme';
@@ -86,9 +87,22 @@ export function BadgeAwardedModal({
     isCheckingRef.current = true;
     try {
       const cacheKey = getClaimedCacheKey(userId);
-      const cachedClaimed = await getCacheJSON<string[]>(cacheKey);
-      if (Array.isArray(cachedClaimed)) {
-        for (const id of cachedClaimed) {
+      const rawStored = await AsyncStorage.getItem(cacheKey);
+      if (rawStored) {
+        try {
+          const parsed = JSON.parse(rawStored);
+          if (Array.isArray(parsed)) {
+            for (const id of parsed) {
+              if (typeof id === 'string') claimedIdsRef.current.add(id);
+            }
+          }
+        } catch {
+          // ignore malformed stored JSON
+        }
+      }
+      const legacyCachedClaimed = await getCacheJSON<string[]>(cacheKey);
+      if (Array.isArray(legacyCachedClaimed)) {
+        for (const id of legacyCachedClaimed) {
           claimedIdsRef.current.add(id);
         }
       }
@@ -241,7 +255,7 @@ export function BadgeAwardedModal({
       }
       claimedIdsRef.current.add(currentBadge.id);
       const cacheKey = getClaimedCacheKey(userId);
-      await setCacheJSON(cacheKey, Array.from(claimedIdsRef.current));
+      await AsyncStorage.setItem(cacheKey, JSON.stringify(Array.from(claimedIdsRef.current)));
     } catch {
       // Even if cache write fails, dismiss current badge from in-memory queue
     } finally {

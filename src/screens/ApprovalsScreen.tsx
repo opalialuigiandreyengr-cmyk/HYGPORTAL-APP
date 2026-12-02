@@ -475,14 +475,18 @@ export function ApprovalsScreen({
     }
   }, [items]);
 
-  const filteredItemKeys = useMemo(() => {
-    return filteredItems.map(getItemKey);
-  }, [filteredItems]);
+  const currentPagePendingItems = useMemo(() => {
+    return mainTab === 'pending' ? (paginatedItems as PendingApproval[]) : [];
+  }, [mainTab, paginatedItems]);
 
-  const areAllFilteredSelected = useMemo(() => {
-    if (filteredItemKeys.length === 0) return false;
-    return filteredItemKeys.every((key) => selectedIds.has(key));
-  }, [filteredItemKeys, selectedIds]);
+  const currentPageItemKeys = useMemo(() => {
+    return currentPagePendingItems.map(getItemKey);
+  }, [currentPagePendingItems]);
+
+  const areAllCurrentPageSelected = useMemo(() => {
+    if (currentPageItemKeys.length === 0) return false;
+    return currentPageItemKeys.every((key) => selectedIds.has(key));
+  }, [currentPageItemKeys, selectedIds]);
 
   const selectedCount = selectedIds.size;
 
@@ -714,28 +718,28 @@ export function ApprovalsScreen({
   }
 
   function handleToggleSelectAll() {
-    if (filteredItemKeys.length === 0 || isBatchApproving) return;
+    if (currentPageItemKeys.length === 0 || isBatchApproving) return;
 
     if (!isSelectionMode) {
       setIsSelectionMode(true);
       setSelectedIds((prev) => {
         const next = new Set(prev);
-        filteredItemKeys.forEach((key) => next.add(key));
+        currentPageItemKeys.forEach((key) => next.add(key));
         return next;
       });
       return;
     }
 
-    if (areAllFilteredSelected) {
+    if (areAllCurrentPageSelected) {
       setSelectedIds((prev) => {
         const next = new Set(prev);
-        filteredItemKeys.forEach((key) => next.delete(key));
+        currentPageItemKeys.forEach((key) => next.delete(key));
         return next;
       });
     } else {
       setSelectedIds((prev) => {
         const next = new Set(prev);
-        filteredItemKeys.forEach((key) => next.add(key));
+        currentPageItemKeys.forEach((key) => next.add(key));
         return next;
       });
     }
@@ -830,15 +834,15 @@ export function ApprovalsScreen({
     if (isBatchApproving) return;
     const itemsToApprove = selectedCount > 0
       ? items.filter((item) => selectedIds.has(getItemKey(item)))
-      : filteredItems;
+      : currentPagePendingItems;
 
     if (itemsToApprove.length === 0) return;
 
     const count = itemsToApprove.length;
-    const isAll = selectedCount === 0 || areAllFilteredSelected;
+    const isAll = selectedCount === 0 || (areAllCurrentPageSelected && selectedCount === currentPageItemKeys.length);
     const title = isAll ? `Approve all ${count} requests?` : `Approve ${count} selected request${count === 1 ? '' : 's'}?`;
     const message = isAll
-      ? `Are you sure you want to approve all ${count} pending requests in this list?`
+      ? `Are you sure you want to approve all ${count} pending requests on this page?`
       : `Are you sure you want to approve the ${count} selected request${count === 1 ? '' : 's'} without viewing each one?`;
 
     platformAlert(
@@ -1072,20 +1076,20 @@ export function ApprovalsScreen({
               <Pressable
                 style={[
                   styles.selectAllBtn,
-                  filteredItems.length === 0 && styles.batchBtnDisabled,
+                  currentPagePendingItems.length === 0 && styles.batchBtnDisabled,
                 ]}
-                disabled={filteredItems.length === 0 || isBatchApproving}
+                disabled={currentPagePendingItems.length === 0 || isBatchApproving}
                 onPress={handleToggleSelectAll}
                 hitSlop={6}
               >
                 <View
                   style={[
                     styles.batchCheckbox,
-                    isSelectionMode && areAllFilteredSelected && styles.batchCheckboxActive,
-                    isSelectionMode && selectedCount > 0 && !areAllFilteredSelected && styles.batchCheckboxPartial,
+                    isSelectionMode && areAllCurrentPageSelected && styles.batchCheckboxActive,
+                    isSelectionMode && selectedCount > 0 && !areAllCurrentPageSelected && styles.batchCheckboxPartial,
                   ]}
                 >
-                  {isSelectionMode && areAllFilteredSelected ? (
+                  {isSelectionMode && areAllCurrentPageSelected ? (
                     <Check size={12} color="#ffffff" strokeWidth={3} />
                   ) : isSelectionMode && selectedCount > 0 ? (
                     <Minus size={12} color="#ffffff" strokeWidth={3} />
@@ -1115,9 +1119,9 @@ export function ApprovalsScreen({
                 <Pressable
                   style={[
                     styles.batchApproveBtn,
-                    (filteredItems.length === 0 || isBatchApproving) && styles.batchApproveBtnDisabled,
+                    (currentPagePendingItems.length === 0 || isBatchApproving) && styles.batchApproveBtnDisabled,
                   ]}
-                  disabled={filteredItems.length === 0 || isBatchApproving}
+                  disabled={currentPagePendingItems.length === 0 || isBatchApproving}
                   onPress={handleBatchApprove}
                 >
                   {isBatchApproving ? (
@@ -1125,16 +1129,14 @@ export function ApprovalsScreen({
                   ) : (
                     <CheckCircle2 size={15} color="#ffffff" strokeWidth={2.4} />
                   )}
-                  <Text style={styles.batchApproveBtnText}>
+                  <Text style={styles.batchApproveBtnText} numberOfLines={1}>
                     {isBatchApproving
                       ? batchProgress
-                        ? `Approving (${batchProgress.current}/${batchProgress.total})...`
+                        ? `Approving (${batchProgress.current}/${batchProgress.total})`
                         : 'Approving...'
-                      : isSelectionMode && selectedCount > 0
-                        ? areAllFilteredSelected
-                          ? `Approve All (${filteredItems.length})`
-                          : `Approve Selected (${selectedCount})`
-                        : `Approve All (${filteredItems.length})`}
+                      : isSelectionMode && selectedCount > 0 && !(areAllCurrentPageSelected && selectedCount === currentPageItemKeys.length)
+                        ? `Approve (${selectedCount})`
+                        : 'Approve All'}
                   </Text>
                 </Pressable>
               </View>

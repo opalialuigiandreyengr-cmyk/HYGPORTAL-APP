@@ -90,13 +90,20 @@ export async function ensureFreshSession() {
         if (!refreshError && refreshData.session) {
           return { session: refreshData.session, error: null };
         }
-        // If refresh failed due to a transient network glitch, retain existing session
-        if (refreshError && !refreshError.message?.toLowerCase().includes('invalid refresh token')) {
+        // If refresh failed due to a transient network glitch, retain existing session (e.g. Android offline mode)
+        const errMsg = (refreshError?.message || '').toLowerCase();
+        const isNetworkError =
+          errMsg.includes('network') ||
+          errMsg.includes('timed out') ||
+          errMsg.includes('timeout') ||
+          errMsg.includes('failed to fetch') ||
+          errMsg.includes('abort');
+        if (refreshError && isNetworkError) {
           console.warn('ensureFreshSession refresh failed (retaining session):', refreshError.message);
           return { session, error: null };
         }
-        // If refresh token is permanently invalid or missing on server, purge stale session locally
-        if (refreshError && refreshError.message?.toLowerCase().includes('invalid refresh token')) {
+        // If refresh token is permanently invalid, expired, or rejected by server, purge stale session locally
+        if (refreshError) {
           await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
         }
         return { session: null, error: refreshError };

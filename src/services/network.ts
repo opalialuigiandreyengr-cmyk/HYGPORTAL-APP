@@ -202,12 +202,6 @@ export function getNetworkStatus(): NetworkStatus {
 }
 
 export function isAppOnline(): boolean {
-  if (Platform.OS === 'web') {
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      return false;
-    }
-    return currentStatus.isOnline;
-  }
   if (!isOfflineSupported) {
     return true;
   }
