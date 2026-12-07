@@ -1,5 +1,5 @@
-// Version: 20261009-v1.7.2
-const CACHE_NAME = 'hygportal-assets-20261009-v1.7.2';
+// Version: 20261207-v1.7.9
+const CACHE_NAME = 'hygportal-assets-20261207-v1.7.9';
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
