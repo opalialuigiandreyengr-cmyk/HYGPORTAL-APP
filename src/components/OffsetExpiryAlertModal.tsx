@@ -18,6 +18,10 @@ function getCreditAckId(item: BalanceHistoryItem) {
   return `${item.id}_${item.expiresAt ?? ''}`;
 }
 
+function getCreditExpiryAckId(item: BalanceHistoryItem) {
+  return `exp_${item.expiresAt ?? ''}`;
+}
+
 function formatDate(value?: string | null) {
   if (!value) return 'soon';
   const date = new Date(value);
@@ -38,12 +42,14 @@ function getTone(remainingDays: number) {
 
 export function OffsetExpiryAlertModal({ userId, employeeId }: OffsetExpiryAlertModalProps) {
   const [credit, setCredit] = useState<BalanceHistoryItem | null>(null);
+  const [expiringCredits, setExpiringCredits] = useState<BalanceHistoryItem[]>([]);
 
   useEffect(() => {
     let cancelled = false;
 
     if (!userId) {
       setCredit(null);
+      setExpiringCredits([]);
       return () => {
         cancelled = true;
       };
@@ -52,7 +58,7 @@ export function OffsetExpiryAlertModal({ userId, employeeId }: OffsetExpiryAlert
     (async () => {
       try {
         const [history, rawAck] = await Promise.all([
-          fetchOffsetHistory(userId, employeeId ?? undefined),
+          fetchOffsetHistory(userId, employeeId ?? undefined, true),
           AsyncStorage.getItem(getAcknowledgedOffsetKey(userId)).catch(() => null),
         ]);
         const acknowledgedSet = new Set<string>();
@@ -69,20 +75,27 @@ export function OffsetExpiryAlertModal({ userId, employeeId }: OffsetExpiryAlert
           }
         }
 
-        const expiringCredit = history
+        const unacknowledgedExpiring = history
           .filter((item) => (
             item.amount > 0 &&
             (item.remainingAmount ?? item.amount) > 0 &&
             item.expiresAt &&
             typeof item.remainingDays === 'number' &&
             item.remainingDays <= 30 &&
-            !acknowledgedSet.has(getCreditAckId(item))
+            !acknowledgedSet.has(getCreditAckId(item)) &&
+            !acknowledgedSet.has(getCreditExpiryAckId(item))
           ))
-          .sort((left, right) => (left.remainingDays ?? 999) - (right.remainingDays ?? 999))[0] ?? null;
+          .sort((left, right) => (left.remainingDays ?? 999) - (right.remainingDays ?? 999));
 
-        if (!cancelled) setCredit(expiringCredit);
+        if (!cancelled) {
+          setExpiringCredits(unacknowledgedExpiring);
+          setCredit(unacknowledgedExpiring[0] ?? null);
+        }
       } catch {
-        if (!cancelled) setCredit(null);
+        if (!cancelled) {
+          setExpiringCredits([]);
+          setCredit(null);
+        }
       }
     })();
 
@@ -93,33 +106,35 @@ export function OffsetExpiryAlertModal({ userId, employeeId }: OffsetExpiryAlert
 
   const handleAcknowledge = useCallback(async () => {
     const current = credit;
+    const allExpiring = expiringCredits.length > 0 ? expiringCredits : (current ? [current] : []);
     setCredit(null);
-    if (!current || !userId) return;
+    setExpiringCredits([]);
+    if (allExpiring.length === 0 || !userId) return;
     try {
       const storageKey = getAcknowledgedOffsetKey(userId);
       const rawAck = await AsyncStorage.getItem(storageKey);
-      const ackList: string[] = [];
+      const ackSet = new Set<string>();
       if (rawAck) {
         try {
           const parsed = JSON.parse(rawAck);
           if (Array.isArray(parsed)) {
             for (const k of parsed) {
-              if (typeof k === 'string') ackList.push(k);
+              if (typeof k === 'string') ackSet.add(k);
             }
           }
         } catch {
           // ignore
         }
       }
-      const ackId = getCreditAckId(current);
-      if (!ackList.includes(ackId)) {
-        ackList.push(ackId);
-        await AsyncStorage.setItem(storageKey, JSON.stringify(ackList));
+      for (const item of allExpiring) {
+        ackSet.add(getCreditAckId(item));
+        ackSet.add(getCreditExpiryAckId(item));
       }
+      await AsyncStorage.setItem(storageKey, JSON.stringify(Array.from(ackSet)));
     } catch {
       // ignore storage errors
     }
-  }, [credit, userId]);
+  }, [credit, expiringCredits, userId]);
 
   if (!credit || !credit.expiresAt || credit.remainingDays === undefined || credit.remainingDays === null) {
     return null;

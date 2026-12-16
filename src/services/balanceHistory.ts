@@ -52,10 +52,27 @@ export async function loadCachedLeaveHistory(empId?: string): Promise<BalanceHis
 
 const OFFSET_VALIDITY_DAYS = 90;
 
+function isRejectedOrCancelledStatus(status?: string | null): boolean {
+  const s = (status || '').toLowerCase().trim();
+  return s.includes('reject') || s.includes('denied') || s.includes('cancel');
+}
+
+function isPendingStatus(status?: string | null): boolean {
+  const s = (status || '').toLowerCase().trim();
+  return s === 'pending' || s === 'submitted' || s.includes('pre_approved') || s.includes('pre-approved');
+}
+
 function addOffsetExpiryAndFifo(items: BalanceHistoryItem[]): BalanceHistoryItem[] {
   const now = Date.now();
   const lots = items
-    .filter((item) => item.type === 'offset' && item.amount > 0 && item.category !== 'use')
+    .filter(
+      (item) =>
+        item.type === 'offset' &&
+        item.amount > 0 &&
+        item.category !== 'use' &&
+        !isRejectedOrCancelledStatus(item.status) &&
+        !isPendingStatus(item.status),
+    )
     .map((item) => {
       const earnedAt = new Date(item.date).getTime();
       const expiresAt = new Date(earnedAt + OFFSET_VALIDITY_DAYS * 24 * 60 * 60 * 1000);
@@ -71,7 +88,12 @@ function addOffsetExpiryAndFifo(items: BalanceHistoryItem[]): BalanceHistoryItem
   // Consume the oldest valid credit first (FIFO). Expired lots are not available
   // for newer deductions, but remain visible in history with zero balance.
   [...items]
-    .filter((item) => item.category === 'use' && item.amount < 0)
+    .filter(
+      (item) =>
+        item.category === 'use' &&
+        item.amount < 0 &&
+        !isRejectedOrCancelledStatus(item.status),
+    )
     .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
     .forEach((deduction) => {
       let remainingToConsume = Math.abs(deduction.amount);
@@ -79,7 +101,7 @@ function addOffsetExpiryAndFifo(items: BalanceHistoryItem[]): BalanceHistoryItem
 
       for (const lot of lots) {
         if (remainingToConsume <= 0) break;
-        if (lot.remaining <= 0 || lot.expiresAt.getTime() <= usedAt || lot.earnedAt > usedAt) continue;
+        if (lot.remaining <= 0 || lot.expiresAt.getTime() <= usedAt) continue;
 
         const consumed = Math.min(lot.remaining, remainingToConsume);
         lot.remaining -= consumed;
@@ -170,6 +192,7 @@ export async function fetchOffsetHistory(
       if (!empId) return cached ?? [];
 
       const itemsMap = new Map<string, BalanceHistoryItem>();
+      const representedRequestIds = new Set<string>();
 
   // 1. Try RPC get_my_offset_history first
   try {
@@ -211,7 +234,7 @@ export async function fetchOffsetHistory(
 
         if (!hasRequestId) {
           // Admin adjustment: determine if deduction or credit
-          if (rawHours < 0 || txType === 'deduct' || txType === 'deduction' || title.toLowerCase().includes('deduct')) {
+          if (rawHours < 0 || txType.includes('deduct') || txType.includes('use') || title.toLowerCase().includes('deduct')) {
             category = 'use';
             title = 'Offset Deducted';
             subtitle = 'Admin deduction';
@@ -224,7 +247,7 @@ export async function fetchOffsetHistory(
           }
         } else {
           // Request-linked transaction
-          if (category === 'use' || txType === 'use' || amount < 0) {
+          if (category === 'use' || txType.includes('use') || amount < 0) {
             category = 'use';
             title = 'Offset Deducted';
             subtitle = subtitle || 'Use Offset Request';
@@ -245,7 +268,10 @@ export async function fetchOffsetHistory(
           }
         }
 
-        const key = row.request_id ? String(row.request_id) : String(row.id);
+        if (row.request_id) {
+          representedRequestIds.add(String(row.request_id));
+        }
+        const key = row.id ? `tx_${String(row.id)}` : `req_${String(row.request_id)}`;
         itemsMap.set(key, {
           id: String(row.id ?? Math.random()),
           type: 'offset',
@@ -308,7 +334,10 @@ export async function fetchOffsetHistory(
       }
 
       otRows.forEach((row) => {
-        const key = row.request_id ? String(row.request_id) : String(row.id);
+        const key = row.id ? `tx_${String(row.id)}` : `req_${String(row.request_id)}`;
+        if (row.request_id) {
+          representedRequestIds.add(String(row.request_id));
+        }
         if (itemsMap.has(key)) return;
 
         const reqDetail = row.request_id ? requestMap[row.request_id] : null;
@@ -323,7 +352,7 @@ export async function fetchOffsetHistory(
 
         if (!hasRequestId) {
           // Admin adjustment
-          if (rawHours < 0 || txType === 'deduct' || txType === 'deduction') {
+          if (rawHours < 0 || txType.includes('deduct') || txType.includes('use')) {
             title = 'Offset Deducted';
             subtitle = 'Admin deduction';
             category = 'use';
@@ -393,7 +422,7 @@ export async function fetchOffsetHistory(
     if (timeReqs && timeReqs.length > 0) {
       for (const item of timeReqs) {
         const reqId = String(item.request_id);
-        if (itemsMap.has(reqId)) continue;
+        if (representedRequestIds.has(reqId) || itemsMap.has(`req_${reqId}`)) continue;
 
         const txType = (item.transaction_type ?? '').toLowerCase();
         const reasonStr = (item.reason ?? '').toLowerCase();
@@ -407,7 +436,7 @@ export async function fetchOffsetHistory(
         const calculatedEarn = !isUse ? parseEarnedOffsetHoursFromReason(item.reason, rawHours) : rawHours;
         if (calculatedEarn <= 0 && isUse) continue;
 
-        itemsMap.set(reqId, {
+        itemsMap.set(`req_${reqId}`, {
           id: reqId,
           type: 'offset',
           category: isUse ? 'use' : 'earn',
@@ -434,7 +463,7 @@ export async function fetchOffsetHistory(
 
   if (processed.length > 0) {
     lastOffsetFetchAt = Date.now();
-    await setCacheJSON(OFFSET_HISTORY_KEY, processed);
+    await setCacheJSON(cacheKey, processed);
   } else if (cached && cached.length > 0) {
     const { data: sessionData } = await supabase.auth.getSession();
     if (!sessionData?.session?.user) {

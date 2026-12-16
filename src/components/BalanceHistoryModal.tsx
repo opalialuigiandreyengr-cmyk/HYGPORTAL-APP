@@ -125,7 +125,7 @@ export function BalanceHistoryPage({
 
     try {
       if (activeTab === 'offset') {
-        const data = await fetchOffsetHistory(undefined, undefined, isManualRefresh);
+        const data = await fetchOffsetHistory(undefined, undefined, true);
         setOffsetHistory(data);
         await Promise.all(
           data
@@ -137,7 +137,7 @@ export function BalanceHistoryPage({
             })),
         );
       } else {
-        const data = await fetchLeaveHistory(undefined, undefined, isManualRefresh);
+        const data = await fetchLeaveHistory(undefined, undefined, true);
         setLeaveHistory(data);
       }
     } catch {
@@ -177,10 +177,11 @@ export function BalanceHistoryPage({
   const tintBg = isOffset ? '#f0fdf4' : '#faf5ff';
   const latestActiveOffsetCredit = useMemo(() => {
     if (!isOffset) return null;
+    if (typeof offsetBalance === 'number' && offsetBalance <= 0) return null;
     return offsetHistory
       .filter((item) => item.amount > 0 && (item.remainingAmount ?? item.amount) > 0 && item.expiresAt)
       .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())[0] ?? null;
-  }, [isOffset, offsetHistory]);
+  }, [isOffset, offsetHistory, offsetBalance]);
 
   // Stats calculation
   const stats = useMemo(() => {
@@ -442,8 +443,12 @@ export function BalanceHistoryPage({
                     formattedReasons.some((entry) => entry.note.length > 80 || (entry.details?.length ?? 0) > 48)
                   ),
                 );
+                const effectiveRemainingAmount =
+                  isOffset && typeof offsetBalance === 'number' && offsetBalance <= 0
+                    ? 0
+                    : (item.remainingAmount ?? item.amount);
                 const remainingRatio = item.amount > 0
-                  ? Math.min(1, Math.max(0, (item.remainingAmount ?? item.amount) / item.amount))
+                  ? Math.min(1, Math.max(0, effectiveRemainingAmount / item.amount))
                   : 0;
                 const remainingColor = remainingRatio <= 0
                   ? '#ef4444'
@@ -554,8 +559,8 @@ export function BalanceHistoryPage({
                         <View style={styles.expiryHeader}>
                           <CalendarDays size={13} color={expiryColor} strokeWidth={2.2} />
                           <Text style={[styles.expiryRemaining, { color: remainingColor }]}>
-                            {item.remainingAmount && item.remainingAmount > 0
-                              ? `${item.remainingAmount.toFixed(1)}h remaining`
+                            {effectiveRemainingAmount > 0
+                              ? `${effectiveRemainingAmount.toFixed(1)}h remaining`
                               : 'Credit fully used'}
                           </Text>
                         </View>

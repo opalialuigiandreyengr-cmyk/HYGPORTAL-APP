@@ -4146,7 +4146,8 @@ export function ApplyEsarfScreen({
                                 effectiveLevel,
                               );
                               const levelLabel = `L${effectiveLevel}`;
-                              const statusLabel = isPending ? 'Pending to approve' : 'Not yet processed';
+                              const positionLabel = (step.approver_position_name || step.role_name || '').trim();
+                              const subtitleLabel = positionLabel ? `${levelLabel} • ${positionLabel}` : levelLabel;
 
                               return (
                                 <View key={step.step_order || sIdx} style={styles.entryStepperColumn}>
@@ -4154,8 +4155,8 @@ export function ApplyEsarfScreen({
                                   <Text style={styles.entryStepTitleText} numberOfLines={2}>
                                     {approverUpper}
                                   </Text>
-                                  <Text style={styles.entryStepSubtitleText} numberOfLines={1}>
-                                    {`${levelLabel} • ${statusLabel}`}
+                                  <Text style={styles.entryStepSubtitleText} numberOfLines={2}>
+                                    {subtitleLabel}
                                   </Text>
                                 </View>
                               );

@@ -41,6 +41,45 @@ export function formatEsarfDateRange(dateFromStr?: string | null, dateToStr?: st
   return `${m1Str}/${d1Str}/${y1Short}-${m2Str}/${d2Str}/${y2Short}`;
 }
 
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+export function formatReadableDateRange(dateFromStr?: string | null, dateToStr?: string | null): string {
+  if (!dateFromStr) return '';
+
+  const fromParts = dateFromStr.trim().split('-').map(Number);
+  if (fromParts.length !== 3 || fromParts.some(Number.isNaN)) return dateFromStr;
+
+  const [y1, m1, d1] = fromParts;
+  const month1 = SHORT_MONTHS[m1 - 1];
+  if (!month1) return dateFromStr;
+
+  const actualDateTo = (dateToStr || dateFromStr).trim();
+  const toParts = actualDateTo.split('-').map(Number);
+  if (toParts.length !== 3 || toParts.some(Number.isNaN)) {
+    return `${month1} ${d1}, ${y1}`;
+  }
+
+  const [y2, m2, d2] = toParts;
+  const month2 = SHORT_MONTHS[m2 - 1];
+  if (!month2) {
+    return `${month1} ${d1}, ${y1}`;
+  }
+
+  if (y1 === y2 && m1 === m2 && d1 === d2) {
+    return `${month1} ${d1}, ${y1}`;
+  }
+
+  if (y1 === y2 && m1 === m2) {
+    return `${month1} ${d1}-${d2}, ${y1}`;
+  }
+
+  if (y1 === y2) {
+    return `${month1} ${d1} - ${month2} ${d2}, ${y1}`;
+  }
+
+  return `${month1} ${d1}, ${y1} - ${month2} ${d2}, ${y2}`;
+}
+
 export type ParsedEsarfProof = {
   proofUrl: string;
   proofTime?: string;
@@ -1741,7 +1780,18 @@ export function EsarfCardView({
       <View style={styles.gridRow}>
         <View style={styles.gridCol}>
           <Text style={styles.gridLabel}>Date From-To</Text>
-          <Text style={[styles.gridValue, isEntryRejected && styles.dashedText]}>{entry.dateStr}</Text>
+          <Text style={[styles.gridValue, isEntryRejected && styles.dashedText]}>
+            {(() => {
+              const parsed = entry.dateStr && entry.dateStr !== '--'
+                ? parseEsarfDateRangeStringToYMD(entry.dateStr)
+                : null;
+              if (parsed) return formatReadableDateRange(parsed.dateFrom, parsed.dateTo);
+              if (/^\d{4}-\d{2}-\d{2}$/.test(entry.dateStr)) {
+                return formatReadableDateRange(entry.dateStr, entry.dateStr);
+              }
+              return entry.dateStr;
+            })()}
+          </Text>
         </View>
 
         {!isFioOrObOnly(entry.transactionLabel) ? (() => {
@@ -2179,7 +2229,7 @@ export const RequestCardDetailsGrid = React.memo(function RequestCardDetailsGrid
     const endDate = item.end_date || item.date_to || startDate;
     if (!startDate && item.total_days == null) return null;
 
-    const dateRange = startDate ? formatEsarfDateRange(startDate, endDate) : '';
+    const dateRange = startDate ? formatReadableDateRange(startDate, endDate) : '';
     const daysNum = item.total_days != null ? Number(item.total_days) : null;
     const daysLabel =
       daysNum != null && !Number.isNaN(daysNum)
@@ -2218,7 +2268,7 @@ export const RequestCardDetailsGrid = React.memo(function RequestCardDetailsGrid
   if (isTravel) {
     const startDate = item.date_from || item.start_date;
     const endDate = item.date_to || item.end_date || startDate;
-    const dateRange = startDate ? formatEsarfDateRange(startDate, endDate) : '';
+    const dateRange = startDate ? formatReadableDateRange(startDate, endDate) : '';
     const timeRange = formatCombinedTimeRange(item.time_from, item.time_to);
 
     if (!dateRange && !timeRange) return null;
@@ -2246,13 +2296,20 @@ export const RequestCardDetailsGrid = React.memo(function RequestCardDetailsGrid
   const firstEntry = entries[0];
   const isMulti = entries.length > 1;
 
+  const parsedFirstEntryDates =
+    firstEntry?.dateStr && firstEntry.dateStr !== 'mm/dd-dd/yyyy'
+      ? parseEsarfDateRangeStringToYMD(firstEntry.dateStr)
+      : null;
+
   const dateRange = isMulti && item.date_from
-    ? formatEsarfDateRange(item.date_from, item.date_to || item.date_from)
-    : firstEntry?.dateStr && firstEntry.dateStr !== 'mm/dd-dd/yyyy'
-      ? firstEntry.dateStr
+    ? formatReadableDateRange(item.date_from, item.date_to || item.date_from)
+    : parsedFirstEntryDates
+      ? formatReadableDateRange(parsedFirstEntryDates.dateFrom, parsedFirstEntryDates.dateTo)
       : item.date_from
-        ? formatEsarfDateRange(item.date_from, item.date_to || item.date_from)
-        : '';
+        ? formatReadableDateRange(item.date_from, item.date_to || item.date_from)
+        : firstEntry?.dateStr && firstEntry.dateStr !== 'mm/dd-dd/yyyy'
+          ? firstEntry.dateStr
+          : '';
 
   const hideHours = entries.length > 0 && entries.every((e) => isFioOrObOnly(e.transactionLabel));
   const rawHours = isMulti && item.total_hours != null

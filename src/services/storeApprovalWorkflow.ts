@@ -166,8 +166,8 @@ async function fetchWithSWR<T>(
 // Cache keys
 const SWR_KEY_STORES = 'swr_portal_active_stores_v2';
 const SWR_KEY_CANDIDATES = 'swr_portal_candidates_master_v3';
-const SWR_PREFIX_WORKFLOW = 'swr_portal_store_workflow_v6_';
-const AUTH_WORKFLOW_STORAGE_PREFIX = 'auth_portal_workflow_v3_';
+const SWR_PREFIX_WORKFLOW = 'swr_portal_store_workflow_v8_';
+const AUTH_WORKFLOW_STORAGE_PREFIX = 'auth_portal_workflow_v5_';
 
 /**
  * Loads the persisted authoritative workflow for an employee and store.
@@ -532,9 +532,10 @@ export async function resolveStoreWorkflowFromCandidates(
     storeId,
   );
 
-  // Retrieve store metadata (cluster name, area name) for accurate ladder scoping
+  // Retrieve store metadata (cluster name, area name, company name) for accurate ladder scoping
   let clusterName: string | null = null;
   let areaName: string | null = null;
+  let storeCompanyName: string | null = null;
   if (isOps) {
     try {
       const memStores = swrMemoryCache.get(SWR_KEY_STORES)?.data;
@@ -548,12 +549,33 @@ export async function resolveStoreWorkflowFromCandidates(
         if (matchedStore) {
           clusterName = matchedStore.cluster_name || null;
           areaName = matchedStore.area_name || null;
+          storeCompanyName = matchedStore.company_name || null;
         }
       }
     } catch {
       // non-fatal
     }
   }
+
+  const getBrandGroup = (companyOrStore?: string | null): string | null => {
+    const raw = (companyOrStore || '').toLowerCase().trim();
+    if (!raw) return null;
+    if (raw.includes('du99')) return 'du99';
+    if (raw.includes('chatime')) return 'chatime';
+    if (raw.includes('icebergs')) return 'icebergs';
+    if (raw.includes('taters')) return 'taters';
+    if (raw.includes('savore')) return 'savore';
+    return 'goldilocks';
+  };
+
+  const targetBrandGroup = getBrandGroup(storeCompanyName) || getBrandGroup(storeLabel);
+  const opsScopedCandidates = isOps && targetBrandGroup
+    ? validCandidates.filter((c) => {
+        const candGroup = getBrandGroup(c.company_name);
+        if (!candGroup) return true;
+        return candGroup === targetBrandGroup;
+      })
+    : validCandidates;
 
   // ==========================================================================
   // Branch A: Non-Operations Department (HR, Accounting, IT, Training, Admin, etc.)
@@ -682,8 +704,8 @@ export async function resolveStoreWorkflowFromCandidates(
 
   // Finder 1: Store-level approver (Level 2 / 3 - Store Supervisor / Store Manager)
   function findStoreCandidate(usedIds: Set<string>): ApproverCandidate | null {
-    if (storeLabel && validCandidates.length > 0) {
-      const storeMatches = validCandidates.filter(
+    if (storeLabel && opsScopedCandidates.length > 0) {
+      const storeMatches = opsScopedCandidates.filter(
         (c) => !usedIds.has(c.employee_id) && isStoreNameMatch(c.store_name, storeLabel),
       );
       if (storeMatches.length > 0) {
@@ -1073,8 +1095,10 @@ export async function loadStoreApprovalWorkflow(
           });
 
           if (steps.length > 0) {
-            // Persist as the authoritative source of truth for this employee & store
-            saveAuthoritativeCachedWorkflow(targetEmployeeId, targetStoreId, steps).catch(() => {});
+            // Only persist as authoritative when all steps resolved to actual approvers
+            if (steps.every((st) => Boolean(st.approver_employee_id))) {
+              saveAuthoritativeCachedWorkflow(targetEmployeeId, targetStoreId, steps).catch(() => {});
+            }
             return steps;
           }
         }
