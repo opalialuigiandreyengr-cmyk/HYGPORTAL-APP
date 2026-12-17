@@ -607,7 +607,7 @@ export default function App() {
   }, [notificationsEnabled, signedInUser]);
 
   useEffect(() => {
-    if ((activeTab === 'approvals' && !canUseApprovals) || activeTab === 'perks') {
+    if (activeTab === 'approvals' && !canUseApprovals) {
       setActiveTab('home');
     } else if (activeTab === 'my_team' && !canUseMyTeam) {
       setActiveTab('home');
@@ -1043,7 +1043,7 @@ export default function App() {
     } else if (draft.intent === 'draft_esarf_request') {
       setActiveQuickRequestScreen('apply_esarf');
     } else {
-      showDiscountSuspendedNotice();
+      setActiveQuickRequestScreen('apply_discount');
     }
   }
 
@@ -1054,10 +1054,6 @@ export default function App() {
   }
 
   function openQuickRequest(screen: QuickRequestScreen) {
-    if (screen === 'apply_discount') {
-      showDiscountSuspendedNotice();
-      return;
-    }
     setAssistantDraft(null);
     setEditingRequest(null);
     setActiveQuickRequestScreen(screen);
@@ -1940,7 +1936,7 @@ export default function App() {
           onApplyEsarf={() => openQuickRequest('apply_esarf')}
           onApplyPreApprovedOtOffset={() => openQuickRequest('apply_pre_approved_ot_offset')}
           onRequestLeave={() => openQuickRequest('request_leave')}
-          onApplyPerks={showDiscountSuspendedNotice}
+          onApplyPerks={() => openQuickRequest('apply_discount')}
           onFileTravelOrder={() => openQuickRequest('file_travel_order')}
           onPhotoProof={handleOpenPhotoProof}
           onPhotoLog={() => openQuickRequest('photo_log')}
@@ -1959,10 +1955,6 @@ export default function App() {
           <BottomTabBar
             activeTab={activeTab}
             onChange={(tab) => {
-              if (tab === 'perks') {
-                showDiscountSuspendedNotice();
-                return;
-              }
               closeQuickRequest();
               setActiveTab(tab);
             }}

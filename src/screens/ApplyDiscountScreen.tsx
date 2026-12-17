@@ -33,6 +33,15 @@ type ProductOption = {
 };
 
 const defaultInventoryUrl = 'https://luigiandreyopalia.pythonanywhere.com/inventory/store_inventory_data';
+
+const LIFTED_SUSPENSION_WINDOWS: ReadonlyArray<{ start: string; end: string }> = [
+  { start: '2026-12-23', end: '2026-12-25' },
+  { start: '2026-12-30', end: '2027-01-01' },
+];
+
+function isPerkServiceLiftedForDate(ymd: string): boolean {
+  return LIFTED_SUSPENSION_WINDOWS.some((w) => ymd >= w.start && ymd <= w.end);
+}
 const configuredInventoryUrl = env.inventoryUrl || defaultInventoryUrl;
 const inventoryUrl = Platform.OS === 'web' && configuredInventoryUrl === defaultInventoryUrl
   ? '/api/inventory/store_inventory_data'
@@ -216,20 +225,28 @@ export function ApplyDiscountScreen({
     }
   }
 
+  const todayYmd = formatDateInput(new Date());
+  const isServiceSuspended = !isPerkServiceLiftedForDate(todayYmd);
+
   function showSuspendedNotice() {
     platformAlert(
       'Service Suspended',
-      'Product Charging and Discount is currently suspended until further notice due to the observed abuse of privilege.'
+      'Product Charging and Discount is currently suspended (temporarily open on Dec 23 - 25, 2026 and Dec 30, 2026 - Jan 1, 2027).'
     );
     onToast?.({
       tone: 'error',
       title: 'Service Suspended',
-      message: 'Product Charging and Discount is currently suspended until further notice due to the observed abuse of privilege.',
+      message: 'Product Charging and Discount is currently suspended (temporarily open on Dec 23 - 25, 2026 and Dec 30, 2026 - Jan 1, 2027).',
     });
   }
 
   function openDatePicker() {
-    showSuspendedNotice();
+    if (isServiceSuspended) {
+      showSuspendedNotice();
+      return;
+    }
+    setTempPickerDate(dateStringToDate(transactionDate));
+    setActivePicker(true);
   }
 
   function handleDateChange(event: DateTimePickerEvent, selectedDate?: Date) {
@@ -255,11 +272,27 @@ export function ApplyDiscountScreen({
   }
 
   function addProductLine() {
-    showSuspendedNotice();
+    if (isServiceSuspended) {
+      showSuspendedNotice();
+      return;
+    }
+    setProductLines((current) => [
+      ...current,
+      { id: String(Date.now()), productName: 'Select product', quantity: '0', unitPrice: '0.00' },
+    ]);
   }
 
   function removeLastProductLine() {
-    showSuspendedNotice();
+    if (isServiceSuspended) {
+      showSuspendedNotice();
+      return;
+    }
+    setProductLines((current) => {
+      if (current.length <= 1) {
+        return current.map((line) => ({ ...line, productName: 'Select product', quantity: '0', unitPrice: '0.00' }));
+      }
+      return current.slice(0, -1);
+    });
   }
 
   function updateLine(id: string, patch: Partial<ProductLine>) {
@@ -310,11 +343,114 @@ export function ApplyDiscountScreen({
       return;
     }
 
-    showSuspendedNotice();
+    if (isServiceSuspended) {
+      showSuspendedNotice();
+      return;
+    }
+
+    if (!isPerkServiceLiftedForDate(transactionDate)) {
+      setSubmitStatus('Transactions are only allowed for Dec 23 - 25, 2026 and Dec 30, 2026 - Jan 1, 2027.');
+      onToast?.({
+        tone: 'warning',
+        title: 'Date Not Covered',
+        message: 'Product Charging and Discount is only open for Dec 23 - 25, 2026 and Dec 30, 2026 - Jan 1, 2027.',
+      });
+      return;
+    }
+
+    const selectedProducts = buildProducts();
+    if (!transactionDate || !selectedProducts.length || totals.purchaseAmount <= 0) {
+      setSubmitStatus('Please complete the transaction date and product details.');
+      onToast?.({
+        tone: 'warning',
+        title: 'Incomplete discount',
+        message: 'Add at least one product with quantity and unit price.',
+      });
+      return;
+    }
+
+    setIsSubmitting(true);
+    setSubmitStatus('Sending approval code...');
+    try {
+      const started = await startPerkRequest({
+        formType: mode === 'cash' ? 'discount' : 'charge',
+        transactionDate,
+        products: selectedProducts,
+        email: emailInput,
+      });
+      setPendingVerification(started);
+      setShowEmailInput(false);
+      setSubmitStatus(`Approval code sent to ${started.email}.`);
+      onToast?.({
+        tone: 'success',
+        title: 'Code sent',
+        message: 'Check your registered email for the approval code.',
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to send approval code.';
+      setSubmitStatus(message);
+      if (message.toLowerCase().includes('registered email')) {
+        setShowEmailInput(true);
+      }
+      onToast?.({
+        tone: 'error',
+        title: 'Request not sent',
+        message,
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
   }
 
   async function verifyCode() {
-    showSuspendedNotice();
+    if (isServiceSuspended) {
+      showSuspendedNotice();
+      return;
+    }
+
+    if (!isAppOnline()) {
+      setSubmitStatus('Internet connection required to verify approval code.');
+      onToast?.({
+        tone: 'warning',
+        title: 'Internet Connection Required',
+        message: 'Verifying your approval code requires an active internet connection.',
+      });
+      platformAlert(
+        'Internet Connection Required',
+        'Verifying your approval code and generating your e-receipt requires an active internet connection.\n\nPlease connect to Wi-Fi or mobile data to proceed.',
+        [{ text: 'OK' }]
+      );
+      return;
+    }
+
+    if (!pendingVerification || !approvalCode.trim()) {
+      setSubmitStatus('Enter the approval code sent to your email.');
+      return;
+    }
+
+    setIsVerifying(true);
+    setSubmitStatus('Verifying approval code...');
+    try {
+      await verifyPerkRequest(pendingVerification.requestId, approvalCode.trim());
+      await refreshUsage();
+      setSubmitStatus('Request approved. E-receipt sent to your email.');
+      onToast?.({
+        tone: 'success',
+        title: 'Request approved',
+        message: 'Your e-receipt was sent to your registered email.',
+      });
+      await onSubmitted?.();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to verify approval code.';
+      setSubmitStatus(message);
+      onToast?.({
+        tone: 'error',
+        title: 'Code not accepted',
+        message,
+      });
+    } finally {
+      setIsVerifying(false);
+    }
   }
 
   return (
@@ -362,18 +498,38 @@ export function ApplyDiscountScreen({
             />
           }
         >
-          {/* Suspended Notice Banner */}
-          <View style={styles.suspendedBanner}>
-            <View style={styles.suspendedIconBadge}>
-              <AlertTriangle size={18} color="#991b1b" strokeWidth={2.5} />
+          {/* Suspension / Temporary Lift Notice Banner */}
+          {isServiceSuspended ? (
+            <View style={styles.suspendedBanner}>
+              <View style={styles.suspendedIconBadge}>
+                <AlertTriangle size={18} color="#991b1b" strokeWidth={2.5} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.suspendedBannerTitle}>Service Suspended</Text>
+                <Text style={styles.suspendedBannerText}>
+                  Product Charging &amp; Discount is currently suspended and applications are disabled. It will temporarily reopen on{' '}
+                  <Text style={styles.suspendedBannerDateBold}>Dec 23–25, 2026</Text>
+                  {' '}and{' '}
+                  <Text style={styles.suspendedBannerDateBold}>Dec 30, 2026 – Jan 1, 2027</Text>.
+                </Text>
+              </View>
             </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.suspendedBannerTitle}>Service Suspended</Text>
-              <Text style={styles.suspendedBannerText}>
-                Product Charging and Discount is currently suspended until further notice due to the observed abuse of privilege.
-              </Text>
+          ) : (
+            <View style={styles.liftedBanner}>
+              <View style={styles.liftedIconBadge}>
+                <CalendarDays size={18} color="#15803d" strokeWidth={2.5} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.liftedBannerTitle}>Suspension Temporarily Lifted</Text>
+                <Text style={styles.liftedBannerText}>
+                  Product Charging and Discount is temporarily open for{' '}
+                  <Text style={styles.liftedBannerDateBold}>Dec 23–25, 2026</Text>
+                  {' '}and{' '}
+                  <Text style={styles.liftedBannerDateBold}>Dec 30, 2026 – Jan 1, 2027</Text>.
+                </Text>
+              </View>
             </View>
-          </View>
+          )}
 
           <View style={styles.modeGrid}>
             <ModeCard
@@ -381,14 +537,14 @@ export function ApplyDiscountScreen({
               icon={<BadgePercent size={20} color="#f97316" strokeWidth={2.7} />}
               title="Employee Discount (Cash)"
               detail="15% off, PHP 3,000 yearly cap"
-              onPress={showSuspendedNotice}
+              onPress={isServiceSuspended ? showSuspendedNotice : () => setMode('cash')}
             />
             <ModeCard
               active={mode === 'charge'}
               icon={<ShoppingCart size={20} color={colors.primary} strokeWidth={2.7} />}
               title="Employee Charge (Credit)"
               detail="PHP 3,000 per transaction"
-              onPress={showSuspendedNotice}
+              onPress={isServiceSuspended ? showSuspendedNotice : () => setMode('charge')}
             />
           </View>
 
@@ -444,12 +600,20 @@ export function ApplyDiscountScreen({
             {productLines.map((line) => (
               <View key={line.id} style={styles.productRow}>
                 <Pressable
+                  disabled={!isServiceSuspended && isLoadingProducts}
                   style={[
                     styles.productInput,
                     styles.productNameColumn,
-                    styles.productInputDisabled,
+                    (isServiceSuspended || isLoadingProducts) ? styles.productInputDisabled : null,
                   ]}
-                  onPress={showSuspendedNotice}
+                  onPress={
+                    isServiceSuspended
+                      ? showSuspendedNotice
+                      : () => {
+                        setProductQuery('');
+                        setActiveProductId(line.id);
+                      }
+                  }
                 >
                   <Text
                     style={[
@@ -557,19 +721,46 @@ export function ApplyDiscountScreen({
                   </View>
                 ) : null}
 
-                <Pressable
-                  style={[
-                    styles.submitButton,
-                    styles.submitButtonDisabled,
-                    styles.submitButtonSuspended,
-                  ]}
-                  onPress={showSuspendedNotice}
-                >
-                  <AlertTriangle size={16} color="#991b1b" strokeWidth={2.5} />
-                  <Text style={[styles.submitText, styles.submitTextSuspended]}>
-                    Service Suspended
-                  </Text>
-                </Pressable>
+                {isServiceSuspended ? (
+                  <Pressable
+                    style={[
+                      styles.submitButton,
+                      styles.submitButtonDisabled,
+                      styles.submitButtonSuspended,
+                    ]}
+                    onPress={showSuspendedNotice}
+                  >
+                    <AlertTriangle size={16} color="#991b1b" strokeWidth={2.5} />
+                    <Text style={[styles.submitText, styles.submitTextSuspended]}>
+                      Service Suspended
+                    </Text>
+                  </Pressable>
+                ) : (
+                  <Pressable
+                    disabled={isSubmitting}
+                    style={[
+                      styles.submitButton,
+                      isSubmitting ? styles.submitButtonDisabled : null,
+                      !isOnline ? styles.submitButtonOffline : null,
+                    ]}
+                    onPress={submit}
+                  >
+                    {!isOnline ? (
+                      <WifiOff size={16} color="#991b1b" strokeWidth={2.5} />
+                    ) : (
+                      <BadgePercent size={16} color={colors.brand.ink} strokeWidth={2.8} />
+                    )}
+                    <Text style={[styles.submitText, !isOnline ? styles.submitTextOffline : null]}>
+                      {isSubmitting
+                        ? 'Sending code...'
+                        : isOnline
+                          ? mode === 'cash'
+                            ? 'Apply cash discount'
+                            : 'Apply employee charge'
+                          : 'Internet required to apply'}
+                    </Text>
+                  </Pressable>
+                )}
               </>
             ) : null}
             {submitStatus ? <Text style={styles.submitStatus}>{submitStatus}</Text> : null}
@@ -1276,6 +1467,64 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     lineHeight: 17,
     fontWeight: fontWeights.medium,
+  },
+  suspendedBannerDateBold: {
+    color: '#991b1b',
+    fontWeight: fontWeights.heavy,
+  },
+  suspendedDatesBox: {
+    marginTop: 8,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: '#fecaca',
+  },
+  suspendedDatesTitle: {
+    color: '#991b1b',
+    fontSize: 12,
+    fontWeight: fontWeights.bold,
+    marginBottom: 2,
+  },
+  suspendedDatesText: {
+    color: '#991b1b',
+    fontSize: 12,
+    lineHeight: 17,
+    fontWeight: fontWeights.semibold,
+  },
+  liftedBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.sm,
+    backgroundColor: '#f0fdf4',
+    borderWidth: 1,
+    borderColor: '#bbf7d0',
+    borderRadius: radius.md,
+    padding: spacing.md,
+    marginBottom: spacing.md,
+  },
+  liftedIconBadge: {
+    width: 32,
+    height: 32,
+    borderRadius: radius.sm,
+    backgroundColor: '#dcfce7',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 2,
+  },
+  liftedBannerTitle: {
+    color: '#166534',
+    fontSize: 14,
+    fontWeight: fontWeights.heavy,
+    marginBottom: 2,
+  },
+  liftedBannerText: {
+    color: '#15803d',
+    fontSize: 12.5,
+    lineHeight: 17,
+    fontWeight: fontWeights.medium,
+  },
+  liftedBannerDateBold: {
+    color: '#166534',
+    fontWeight: fontWeights.heavy,
   },
   submitButtonSuspended: {
     backgroundColor: '#fee2e2',

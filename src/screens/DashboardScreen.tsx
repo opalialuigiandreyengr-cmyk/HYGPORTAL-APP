@@ -413,7 +413,7 @@ export function DashboardScreen({
     }
     platformAlert(
       'Service Suspended',
-      'Product Charging and Discount is currently suspended until further notice due to the observed abuse of privilege.'
+      'Product Charging and Discount is currently suspended (temporarily open on Dec 23 - 25, 2026 and Dec 30, 2026 - Jan 1, 2027).'
     );
   };
 
@@ -490,7 +490,7 @@ export function DashboardScreen({
             {
               id: 'perks',
               label: 'Apply Perks',
-              accessibilityLabel: 'Apply Perks (Suspended)',
+              accessibilityLabel: 'Apply Perks',
               onPress: handleApplyPerks,
               Icon: ActionIconTag,
             },

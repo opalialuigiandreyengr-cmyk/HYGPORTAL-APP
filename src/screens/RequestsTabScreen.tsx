@@ -1,10 +1,8 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, AppState, type AppStateStatus, DeviceEventEmitter, Dimensions, Image, Modal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, AppState, type AppStateStatus, DeviceEventEmitter, Dimensions, Image, Modal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import DateTimePicker, { DateTimePickerEvent } from '@react-native-community/datetimepicker';
-import { UniversalDateTimePicker } from '../components/UniversalDateTimePicker';
-import { AlertTriangle, CalendarDays, Camera, Check, Clock3, Download, Eye, FileText, Funnel, Lock, MoreVertical, Pencil, Plus, RefreshCcw, Search, Share2, Trash2, Users, X } from 'lucide-react-native';
+import { AlertTriangle, CalendarDays, Camera, Check, Clock3, Download, Eye, FileText, Lock, MoreVertical, Pencil, Plus, Share2, Trash2, Users, X } from 'lucide-react-native';
 
 import { colors, fontWeights, spacing, radius } from '../theme';
 import { getSafeBottomInset, getScreenBottomPadding } from '../utils/safeArea';
@@ -29,8 +27,9 @@ import {
   isScheduledOtRequest,
   isFirstApproverApproved,
   hasPhotoProofAttached,
+  isOvertimeTransaction,
 } from '../utils/scheduledOt';
-import { formatTimeDisplay, stripSecondsFromTimeString } from '../utils/dateTime';
+import { formatTimeDisplay, parseEsarfDateRangeStringToYMD, stripSecondsFromTimeString } from '../utils/dateTime';
 import { syncAllOfflineItems, removeRequestFromLocalCache } from '../services/offlineQueue';
 import { invalidateTravelOrderDetailsCache } from '../services/travelOrder';
 import { isAppOnline, useNetworkStatus } from '../services/network';
@@ -122,11 +121,6 @@ export function RequestsTabScreen({
   const [activeStatus, setActiveStatus] = useState<StatusFilter>('all');
   const [activeCategory, setActiveCategory] = useState<CategoryFilter>('all');
   const [page, setPage] = useState(1);
-  const [query, setQuery] = useState('');
-  const [dateFrom, setDateFrom] = useState('');
-  const [dateTo, setDateTo] = useState('');
-  const [activeDatePicker, setActiveDatePicker] = useState<'from' | 'to' | null>(null);
-  const [tempPickerDate, setTempPickerDate] = useState(new Date());
   const [selectedRequest, setSelectedRequest] = useState<{ item: MyRequest; sequence: number } | null>(null);
   const [activeLockInfo, setActiveLockInfo] = useState<ActiveViewerInfo | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -705,63 +699,83 @@ export function RequestsTabScreen({
   }, [items]);
 
   const filteredDrafts = useMemo(() => {
-    const normalizedQuery = query.trim().toLowerCase();
-    const fromTime = parseFilterDate(dateFrom);
-    const toTime = parseFilterDate(dateTo, true);
-
     return drafts.filter((draft) => {
       const summary = getUnifiedDraftSummary(draft);
       if (activeCategory !== 'all' && summary.category !== activeCategory) return false;
-
-      const draftTime = parseFilterDate(summary.dateStr);
-      if (fromTime !== null && (draftTime === null || draftTime < fromTime)) return false;
-      if (toTime !== null && (draftTime === null || draftTime > toTime)) return false;
-
-      if (!normalizedQuery) return true;
-      const haystack = [draft.id, summary.title, summary.meta, summary.reason]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase();
-      return haystack.includes(normalizedQuery);
+      return true;
     });
-  }, [activeCategory, dateFrom, dateTo, drafts, query]);
+  }, [activeCategory, drafts]);
 
   const filteredItems = useMemo(() => {
     if (activeStatus === 'drafts') return [];
-    const normalizedQuery = query.trim().toLowerCase();
-    const fromTime = parseFilterDate(dateFrom);
-    const toTime = parseFilterDate(dateTo, true);
 
     return items.filter((item) => {
       if (!item) return false;
       const statusKey = normalizeStatus(item.status, item);
       if (activeStatus !== 'all' && statusKey !== activeStatus) return false;
       if (activeCategory !== 'all' && requestCategory(item) !== activeCategory) return false;
-
-      const requestTime = parseFilterDate(getRequestDate(item));
-      if (fromTime !== null && (requestTime === null || requestTime < fromTime)) return false;
-      if (toTime !== null && (requestTime === null || requestTime > toTime)) return false;
-
-      if (!normalizedQuery) return true;
-      const haystack = [
-        item.request_id,
-        formatRequestCode(item),
-        item.request_type_name,
-        item.request_type_code,
-        item.status,
-        statusLabel(item),
-        item.reason,
-      ]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase();
-      return haystack.includes(normalizedQuery);
+      return true;
     }).sort((a, b) => {
       const timeA = a.submitted_at ? Date.parse(a.submitted_at) : 0;
       const timeB = b.submitted_at ? Date.parse(b.submitted_at) : 0;
       return timeB - timeA;
     });
-  }, [activeCategory, activeStatus, dateFrom, dateTo, items, query]);
+  }, [activeCategory, activeStatus, items]);
+
+  const otCutoffSummary = useMemo(() => {
+    const { cutoff11to25, cutoff26to10 } = getCurrentOtCutoffs();
+    let hours11to25 = 0;
+    let hours26to10 = 0;
+
+    const addHoursForDate = (ymd: string | null | undefined, hrs: number) => {
+      if (!ymd || !Number.isFinite(hrs) || hrs <= 0) return;
+      const cleanYmd = ymd.trim().slice(0, 10);
+      if (cleanYmd >= cutoff11to25.start && cleanYmd <= cutoff11to25.end) {
+        hours11to25 += hrs;
+      }
+      if (cleanYmd >= cutoff26to10.start && cleanYmd <= cutoff26to10.end) {
+        hours26to10 += hrs;
+      }
+    };
+
+    for (const item of items) {
+      if (!item) continue;
+      if (normalizeStatus(item.status, item) !== 'approved') continue;
+      if (isScheduledOtRequest(item)) continue;
+
+      const reason = item.reason || '';
+      if (reason.includes('[Entry')) {
+        const entries = parseEsarfEntries(item);
+        for (const entry of entries) {
+          if (entry.isRejected) continue;
+          if (!isOvertimeTransaction(entry.transactionLabel)) continue;
+          const hrs = parseFloat(entry.totalHours || '0');
+          const parsedRange =
+            entry.dateStr && entry.dateStr !== '--' && entry.dateStr !== 'mm/dd-dd/yyyy'
+              ? parseEsarfDateRangeStringToYMD(entry.dateStr)
+              : null;
+          const entryYmd = parsedRange?.dateFrom || item.date_from || item.start_date || item.submitted_at;
+          addHoursForDate(entryYmd, hrs);
+        }
+      } else {
+        const code = (item.request_type_code || '').toLowerCase().trim();
+        const isOt = isOvertimeTransaction(item.transaction_type) || code === 'overtime' || code === 'ot';
+        if (!isOt) continue;
+        const hrs = Number(item.total_hours ?? 0);
+        const reqYmd = item.date_from || item.start_date || item.submitted_at;
+        addHoursForDate(reqYmd, hrs);
+      }
+    }
+
+    return {
+      cutoff11to25,
+      cutoff26to10,
+      hours11to25: Number(hours11to25.toFixed(1)),
+      hours26to10: Number(hours26to10.toFixed(1)),
+      totalHours: Number((hours11to25 + hours26to10).toFixed(1)),
+    };
+  }, [items]);
+
   const pageCount = Math.max(1, Math.ceil(filteredItems.length / pageSize));
   const currentPage = Math.min(page, pageCount);
   const paginatedItems = useMemo(() => {
@@ -771,48 +785,7 @@ export function RequestsTabScreen({
 
   useEffect(() => {
     setPage(1);
-  }, [activeCategory, activeStatus, dateFrom, dateTo, query]);
-
-  function openDatePicker(target: 'from' | 'to') {
-    setActiveDatePicker(target);
-    setTempPickerDate(dateValueForPicker(target));
-  }
-
-  function dateValueForPicker(target: 'from' | 'to') {
-    const value = target === 'from' ? dateFrom : dateTo;
-    const parsed = parseFilterDate(value);
-    return parsed === null ? new Date() : new Date(parsed);
-  }
-
-  function applyDatePickerValue(target: 'from' | 'to', date: Date) {
-    const formatted = formatDatePickerValue(date);
-    if (target === 'from') setDateFrom(formatted);
-    else setDateTo(formatted);
-  }
-
-  function handleDatePickerChange(event: DateTimePickerEvent, selectedDate?: Date) {
-    if (event.type === 'dismissed') {
-      setActiveDatePicker(null);
-      return;
-    }
-
-    if (!selectedDate || !activeDatePicker) return;
-
-    if (Platform.OS === 'ios') {
-      setTempPickerDate(selectedDate);
-      return;
-    }
-
-    applyDatePickerValue(activeDatePicker, selectedDate);
-    setActiveDatePicker(null);
-  }
-
-  function confirmIosDatePicker() {
-    if (activeDatePicker) {
-      applyDatePickerValue(activeDatePicker, tempPickerDate);
-    }
-    setActiveDatePicker(null);
-  }
+  }, [activeCategory, activeStatus]);
 
   return (
     <View style={styles.root}>
@@ -846,45 +819,55 @@ export function RequestsTabScreen({
           />
         }
       >
-        <View style={styles.filterPanel}>
-          <View style={styles.searchRow}>
-            <View style={styles.searchBox}>
-              <Search size={16} color={colors.muted} strokeWidth={2.4} />
-              <TextInput
-                value={query}
-                onChangeText={setQuery}
-                placeholder="Search requests..."
-                placeholderTextColor={colors.muted}
-                style={styles.searchInput}
-                returnKeyType="search"
-              />
+        <View style={styles.otSummaryCard}>
+          <View style={styles.otBanner}>
+            <View style={styles.otBannerIcon}>
+              <Clock3 size={20} color="#1d4ed8" strokeWidth={2.2} />
             </View>
-            <Pressable disabled={isLoading} style={styles.filterButton} onPress={() => void refresh(true)}>
-              {isLoading ? (
-                <RefreshCcw size={15} color={colors.text} strokeWidth={2.6} />
-              ) : (
-                <Funnel size={15} color={colors.text} fill={colors.text} strokeWidth={2.2} />
-              )}
-              <Text style={styles.filterButtonText}>{isLoading ? 'Sync' : 'Filter'}</Text>
-            </Pressable>
+            <View style={styles.otBannerInfo}>
+              <Text style={styles.otBannerTitle}>Total Overtime</Text>
+              <Text style={styles.otBannerSub}>Total approved OT from first &amp; second cut-offs</Text>
+            </View>
           </View>
 
-          <View style={styles.dateRow}>
-            <Pressable style={styles.dateField} onPress={() => openDatePicker('from')}>
-              <Text style={[styles.dateInput, !dateFrom && styles.datePlaceholder]}>
-                {dateFrom || 'mm/dd/yyyy'}
-              </Text>
-              <CalendarDays size={15} color={colors.text} strokeWidth={2.3} />
-            </Pressable>
-            <Text style={styles.dateDash}>-</Text>
-            <Pressable style={styles.dateField} onPress={() => openDatePicker('to')}>
-              <Text style={[styles.dateInput, !dateTo && styles.datePlaceholder]}>
-                {dateTo || 'mm/dd/yyyy'}
-              </Text>
-              <CalendarDays size={15} color={colors.text} strokeWidth={2.3} />
-            </Pressable>
-          </View>
+          <View style={styles.otStatsRow}>
+            <View style={styles.otStatChip}>
+              <View style={[styles.otStatIcon, styles.otStatIconPrimary]}>
+                <CalendarDays size={16} color="#1d4ed8" strokeWidth={2.3} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.otStatLabel} numberOfLines={1}>
+                  First Cut-off
+                </Text>
+                <Text style={styles.otStatDateSub} numberOfLines={1}>
+                  {otCutoffSummary.cutoff26to10.label}
+                </Text>
+                <Text style={[styles.otStatValue, { color: '#1d4ed8' }]}>
+                  {otCutoffSummary.hours26to10.toFixed(1)}h
+                </Text>
+              </View>
+            </View>
 
+            <View style={styles.otStatChip}>
+              <View style={[styles.otStatIcon, styles.otStatIconSecondary]}>
+                <CalendarDays size={16} color="#2563eb" strokeWidth={2.3} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.otStatLabel} numberOfLines={1}>
+                  Second Cut-off
+                </Text>
+                <Text style={styles.otStatDateSub} numberOfLines={1}>
+                  {otCutoffSummary.cutoff11to25.label}
+                </Text>
+                <Text style={[styles.otStatValue, { color: '#2563eb' }]}>
+                  {otCutoffSummary.hours11to25.toFixed(1)}h
+                </Text>
+              </View>
+            </View>
+          </View>
+        </View>
+
+        <View style={styles.filterPanel}>
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -1002,11 +985,9 @@ export function RequestsTabScreen({
                 <Text style={styles.emptySubtitle}>
                   {activeCategory === 'travel_order'
                     ? 'You have not submitted any official travel order requests yet.'
-                    : query
-                      ? `No requests match "${query}".`
-                      : activeStatus !== 'all'
-                        ? `No ${activeStatus} requests found.`
-                        : 'You have no requests in this category.'}
+                    : activeStatus !== 'all'
+                      ? `No ${activeStatus} requests found.`
+                      : 'You have no requests in this category.'}
                 </Text>
                 {activeCategory === 'travel_order' && onFileTravelOrder ? (
                   <Pressable style={styles.emptyActionBtn} onPress={onFileTravelOrder}>
@@ -1064,16 +1045,6 @@ export function RequestsTabScreen({
           </>
         )}
       </ScrollView>
-
-      {activeDatePicker ? (
-        <UniversalDateTimePicker
-          value={dateValueForPicker(activeDatePicker)}
-          mode="date"
-          display="default"
-          onChange={handleDatePickerChange}
-          onClose={() => setActiveDatePicker(null)}
-        />
-      ) : null}
 
       <RequestDetailsSheet
         request={
@@ -2337,6 +2308,53 @@ function parseFilterDate(value: string | null, endOfDay = false) {
   return date.getTime();
 }
 
+function pad2(n: number) {
+  return String(n).padStart(2, '0');
+}
+
+function toYMD(year: number, monthIndex0: number, day: number) {
+  const d = new Date(year, monthIndex0, day);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+function formatCutoffShortRange(startYmd: string, endYmd: string): string {
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const [y1, m1, d1] = startYmd.split('-').map(Number);
+  const [y2, m2, d2] = endYmd.split('-').map(Number);
+  if (y1 === y2 && m1 === m2) {
+    return `${months[m1 - 1]} ${d1}–${d2}, ${y1}`;
+  }
+  if (y1 === y2) {
+    return `${months[m1 - 1]} ${d1} – ${months[m2 - 1]} ${d2}, ${y1}`;
+  }
+  return `${months[m1 - 1]} ${d1}, ${y1} – ${months[m2 - 1]} ${d2}, ${y2}`;
+}
+
+function getCurrentOtCutoffs(now = new Date()) {
+  const year = now.getFullYear();
+  const month = now.getMonth();
+  const day = now.getDate();
+
+  const c11Start = toYMD(year, month, 11);
+  const c11End = toYMD(year, month, 25);
+
+  const c26Start = day >= 26 ? toYMD(year, month, 26) : toYMD(year, month - 1, 26);
+  const c26End = day >= 26 ? toYMD(year, month + 1, 10) : toYMD(year, month, 10);
+
+  return {
+    cutoff11to25: {
+      start: c11Start,
+      end: c11End,
+      label: formatCutoffShortRange(c11Start, c11End),
+    },
+    cutoff26to10: {
+      start: c26Start,
+      end: c26End,
+      label: formatCutoffShortRange(c26Start, c26End),
+    },
+  };
+}
+
 function formatDatePickerValue(date: Date) {
   const month = String(date.getMonth() + 1).padStart(2, '0');
   const day = String(date.getDate()).padStart(2, '0');
@@ -2609,6 +2627,106 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
     paddingTop: spacing.sm,
     paddingBottom: 90,
+  },
+  otSummaryCard: {
+    borderRadius: radius.md,
+    backgroundColor: colors.surface,
+    marginBottom: spacing.sm,
+    padding: spacing.sm,
+    shadowColor: colors.muted,
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.08,
+    shadowRadius: 14,
+    elevation: 2,
+  },
+  otBanner: {
+    paddingVertical: 4,
+    paddingHorizontal: 4,
+    marginBottom: spacing.xs,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+  },
+  otBannerInfo: {
+    flex: 1,
+  },
+  otBannerTitle: {
+    fontSize: 14,
+    lineHeight: 18,
+    fontWeight: fontWeights.heavy,
+    color: '#1e3a8a',
+  },
+  otBannerBadge: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: radius.sm,
+    backgroundColor: '#dbeafe',
+    marginLeft: spacing.xs,
+  },
+  otBannerBadgeText: {
+    fontSize: 11,
+    fontWeight: fontWeights.bold,
+    color: '#1e40af',
+  },
+  otBannerSub: {
+    fontSize: 11,
+    color: colors.muted,
+    fontWeight: fontWeights.medium,
+    marginTop: 1,
+  },
+  otBannerIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: '#dbeafe',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: spacing.sm,
+  },
+  otStatsRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    backgroundColor: colors.surface,
+  },
+  otStatChip: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'transparent',
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: '#dbeafe',
+    paddingVertical: 10,
+    paddingHorizontal: 10,
+    gap: 8,
+  },
+  otStatIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  otStatIconPrimary: {
+    backgroundColor: '#dbeafe',
+  },
+  otStatIconSecondary: {
+    backgroundColor: '#e0e7ff',
+  },
+  otStatLabel: {
+    fontSize: 11,
+    color: colors.muted,
+    fontWeight: fontWeights.bold,
+  },
+  otStatDateSub: {
+    fontSize: 10,
+    color: colors.muted,
+    fontWeight: fontWeights.medium,
+    marginBottom: 1,
+  },
+  otStatValue: {
+    fontSize: 14,
+    fontWeight: fontWeights.heavy,
   },
   filterPanel: {
     backgroundColor: colors.surface,
