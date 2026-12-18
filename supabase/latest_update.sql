@@ -1,0 +1,3 @@
+-- Reusable SQL Update File (Mobile App)
+-- Use this file for future SQL updates and run it in the Supabase SQL Editor.
+-- Keep statements idempotent (CREATE OR REPLACE, IF NOT EXISTS, DROP ... IF EXISTS).
