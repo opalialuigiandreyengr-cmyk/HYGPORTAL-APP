@@ -164,3 +164,54 @@ async function invokePerkEmail(body: Record<string, unknown>) {
 
   return payload as Record<string, unknown>;
 }
+
+export type PerkAccessStatus = {
+  isBlocked: boolean;
+  bannerTitle: string;
+  bannerMessage: string;
+};
+
+const DEFAULT_PERK_HOLD_TITLE = 'Perks Access On Hold';
+const DEFAULT_PERK_HOLD_MESSAGE =
+  'Product Charging and Discount is currently on hold. You are temporarily suspended from applying perks due to observed abuse of privilege.';
+
+export async function loadPerkAccessStatus(): Promise<PerkAccessStatus> {
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+  const userId = session?.user?.id ?? 'anon';
+  const cacheKey = `perk_access_status_v1_${userId}`;
+
+  try {
+    const { data, error } = await supabase.rpc('get_my_perk_access_status');
+    if (error) {
+      throw error;
+    }
+
+    const row = Array.isArray(data) ? data[0] : data;
+    const isBlocked = Boolean(row?.is_blocked);
+    const result: PerkAccessStatus = {
+      isBlocked,
+      bannerTitle:
+        typeof row?.banner_title === 'string' && row.banner_title.trim()
+          ? row.banner_title.trim()
+          : DEFAULT_PERK_HOLD_TITLE,
+      bannerMessage:
+        typeof row?.banner_message === 'string' && row.banner_message.trim()
+          ? row.banner_message.trim()
+          : DEFAULT_PERK_HOLD_MESSAGE,
+    };
+    await setCacheJSON(cacheKey, result);
+    return result;
+  } catch {
+    const cached = await getCacheJSON<PerkAccessStatus>(cacheKey);
+    if (cached) {
+      return cached;
+    }
+    return {
+      isBlocked: false,
+      bannerTitle: DEFAULT_PERK_HOLD_TITLE,
+      bannerMessage: DEFAULT_PERK_HOLD_MESSAGE,
+    };
+  }
+}

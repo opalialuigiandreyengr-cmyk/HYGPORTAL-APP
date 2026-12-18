@@ -8,7 +8,7 @@ import * as Notifications from 'expo-notifications';
 import * as XLSX from 'xlsx';
 import type { User } from '@supabase/supabase-js';
 import DateTimePicker, { DateTimePickerEvent } from '@react-native-community/datetimepicker';
-import { Activity, Bell, BriefcaseBusiness, CalendarDays, Check, ChevronRight, ClipboardCheck, Download, Eye, EyeOff, Fingerprint, Gift, KeyRound, Layers3, ListChecks, LogOut, Moon, Plus, Route, ShieldCheck, Smartphone, Trash2, UsersRound, X } from 'lucide-react-native';
+import { Activity, Bell, BriefcaseBusiness, CalendarDays, Check, ChevronRight, ClipboardCheck, Download, Eye, EyeOff, Fingerprint, Gift, KeyRound, Layers3, ListChecks, LogOut, Moon, Plus, Route, ShieldAlert, ShieldCheck, Smartphone, Trash2, UsersRound, X } from 'lucide-react-native';
 import { SafeAreaProvider, initialWindowMetrics, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { extractRequestIdFromUrl } from './src/services/shareRequest';
 
@@ -116,6 +116,7 @@ import { initNetworkService } from './src/services/network';
 import { platformAlert } from './src/utils/platformAlert';
 import { AssistantScreen } from './src/screens/AssistantScreen';
 import { ApplyDiscountScreen } from './src/screens/ApplyDiscountScreen';
+import { loadPerkAccessStatus, type PerkAccessStatus } from './src/services/perks';
 import { ApplyEsarfScreen } from './src/screens/ApplyEsarfScreen';
 import { ApprovalsScreen } from './src/screens/ApprovalsScreen';
 import { CreateEmployeeProfileScreen } from './src/screens/CreateEmployeeProfileScreen';
@@ -255,6 +256,13 @@ export default function App() {
   const [editingRequest, setEditingRequest] = useState<MyRequest | null>(null);
   const [requestsRefreshKey, setRequestsRefreshKey] = useState(0);
   const [activeTab, setActiveTab] = useState<PortalTab>('home');
+  const [perkAccessStatus, setPerkAccessStatus] = useState<PerkAccessStatus>({
+    isBlocked: false,
+    bannerTitle: 'Perks Access On Hold',
+    bannerMessage:
+      'Product Charging and Discount is currently on hold. You are temporarily suspended from applying perks due to observed abuse of privilege.',
+  });
+  const [showPerksBlockedModal, setShowPerksBlockedModal] = useState(false);
   const [biometricEnabled, setBiometricEnabledState] = useState(false);
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [savedUsername, setSavedUsername] = useState('');
@@ -986,6 +994,9 @@ export default function App() {
       if (cached) {
         setDashboardSummary(cached);
       }
+      void loadPerkAccessStatus().then((status) => {
+        setPerkAccessStatus(status);
+      });
       const employeeId = profileResult?.status === 'linked' ? profileResult.profile.employeeId : undefined;
       const summary = await loadDashboardSummary(signedInUser?.id, employeeId);
       if (summary) {
@@ -1043,7 +1054,11 @@ export default function App() {
     } else if (draft.intent === 'draft_esarf_request') {
       setActiveQuickRequestScreen('apply_esarf');
     } else {
-      setActiveQuickRequestScreen('apply_discount');
+      void ensurePerksAllowed().then((allowed) => {
+        if (allowed) {
+          setActiveQuickRequestScreen('apply_discount');
+        }
+      });
     }
   }
 
@@ -1053,7 +1068,30 @@ export default function App() {
     setEditingRequest(null);
   }
 
+  async function ensurePerksAllowed(): Promise<boolean> {
+    if (perkAccessStatus.isBlocked) {
+      setShowPerksBlockedModal(true);
+      return false;
+    }
+    const latest = await loadPerkAccessStatus();
+    setPerkAccessStatus(latest);
+    if (latest.isBlocked) {
+      setShowPerksBlockedModal(true);
+      return false;
+    }
+    return true;
+  }
+
   function openQuickRequest(screen: QuickRequestScreen) {
+    if (screen === 'apply_discount') {
+      void ensurePerksAllowed().then((allowed) => {
+        if (!allowed) return;
+        setAssistantDraft(null);
+        setEditingRequest(null);
+        setActiveQuickRequestScreen(screen);
+      });
+      return;
+    }
     setAssistantDraft(null);
     setEditingRequest(null);
     setActiveQuickRequestScreen(screen);
@@ -1955,6 +1993,14 @@ export default function App() {
           <BottomTabBar
             activeTab={activeTab}
             onChange={(tab) => {
+              if (tab === 'perks') {
+                void ensurePerksAllowed().then((allowed) => {
+                  if (!allowed) return;
+                  closeQuickRequest();
+                  setActiveTab('perks');
+                });
+                return;
+              }
               closeQuickRequest();
               setActiveTab(tab);
             }}
@@ -2152,6 +2198,98 @@ export default function App() {
             userEmail={signedInUser?.email ?? null}
           />
         </SlideOverlayContainer>
+
+        <Modal
+          visible={showPerksBlockedModal}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setShowPerksBlockedModal(false)}
+        >
+          <View
+            style={{
+              flex: 1,
+              backgroundColor: 'rgba(15, 23, 42, 0.58)',
+              justifyContent: 'center',
+              alignItems: 'center',
+              paddingHorizontal: 24,
+            }}
+          >
+            <View
+              style={{
+                width: '100%',
+                maxWidth: 380,
+                backgroundColor: colors.surface,
+                borderRadius: 20,
+                padding: 24,
+                borderWidth: 1,
+                borderColor: colors.border,
+                shadowColor: '#000',
+                shadowOpacity: 0.18,
+                shadowRadius: 16,
+                shadowOffset: { width: 0, height: 8 },
+                elevation: 8,
+              }}
+            >
+              <View
+                style={{
+                  width: 52,
+                  height: 52,
+                  borderRadius: 14,
+                  backgroundColor: '#FEE2E2',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  alignSelf: 'center',
+                  marginBottom: 14,
+                }}
+              >
+                <ShieldAlert size={26} color="#DC2626" />
+              </View>
+              <Text
+                style={{
+                  fontSize: 18,
+                  fontWeight: '700',
+                  color: colors.text,
+                  textAlign: 'center',
+                  marginBottom: 10,
+                }}
+              >
+                {perkAccessStatus.bannerTitle || 'Perks Access On Hold'}
+              </Text>
+              <Text
+                style={{
+                  fontSize: 14,
+                  lineHeight: 21,
+                  color: colors.muted,
+                  textAlign: 'center',
+                  marginBottom: 22,
+                }}
+              >
+                {perkAccessStatus.bannerMessage ||
+                  'Product Charging and Discount is currently on hold. You are temporarily suspended from applying perks due to observed abuse of privilege.'}
+              </Text>
+              <Pressable
+                onPress={() => setShowPerksBlockedModal(false)}
+                style={({ pressed }) => ({
+                  backgroundColor: '#DC2626',
+                  borderRadius: 12,
+                  paddingVertical: 13,
+                  alignItems: 'center',
+                  opacity: pressed ? 0.85 : 1,
+                })}
+              >
+                <Text
+                  style={{
+                    color: '#FFFFFF',
+                    fontSize: 15,
+                    fontWeight: '700',
+                  }}
+                >
+                  Understood
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </Modal>
       </View>,
     );
   }
