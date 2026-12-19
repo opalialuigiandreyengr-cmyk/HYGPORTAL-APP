@@ -10,7 +10,19 @@ import type { AppToastMessage } from '../components/AppToast';
 import { colors, fontWeights, radius, spacing } from '../theme';
 import { platformAlert } from '../utils/platformAlert';
 import type { AssistantDraft } from '../services/assistant';
-import { loadPerkUsage, startPerkRequest, verifyPerkRequest, type PerkProductInput, type PerkUsage } from '../services/perks';
+import {
+  DEFAULT_PERK_SERVICE_SETTINGS,
+  formatPerkReopenWindowLabel,
+  formatPerkReopenWindowsSummary,
+  isPerkServiceLiftedForDate,
+  loadPerkServiceSettings,
+  loadPerkUsage,
+  startPerkRequest,
+  verifyPerkRequest,
+  type PerkProductInput,
+  type PerkServiceSettings,
+  type PerkUsage,
+} from '../services/perks';
 import { formatDateInput, dateStringToDate } from '../utils/dateTime';
 import { getCacheJSON, setCacheJSON } from '../lib/localCache';
 import { env } from '../lib/env';
@@ -33,15 +45,6 @@ type ProductOption = {
 };
 
 const defaultInventoryUrl = 'https://luigiandreyopalia.pythonanywhere.com/inventory/store_inventory_data';
-
-const LIFTED_SUSPENSION_WINDOWS: ReadonlyArray<{ start: string; end: string }> = [
-  { start: '2026-12-23', end: '2026-12-25' },
-  { start: '2026-12-30', end: '2027-01-01' },
-];
-
-function isPerkServiceLiftedForDate(ymd: string): boolean {
-  return LIFTED_SUSPENSION_WINDOWS.some((w) => ymd >= w.start && ymd <= w.end);
-}
 const configuredInventoryUrl = env.inventoryUrl || defaultInventoryUrl;
 const inventoryUrl = Platform.OS === 'web' && configuredInventoryUrl === defaultInventoryUrl
   ? '/api/inventory/store_inventory_data'
@@ -84,6 +87,7 @@ export function ApplyDiscountScreen({
     try {
       await Promise.allSettled([
         loadPerkUsage().then((res) => setUsage(res)),
+        loadPerkServiceSettings().then((settings) => setPerkServiceSettings(settings)),
         Promise.resolve(onRefresh?.()),
       ]);
     } finally {
@@ -112,6 +116,7 @@ export function ApplyDiscountScreen({
   const [productStatus, setProductStatus] = useState('');
   const [submitStatus, setSubmitStatus] = useState('');
   const [usage, setUsage] = useState<PerkUsage | null>(null);
+  const [perkServiceSettings, setPerkServiceSettings] = useState<PerkServiceSettings>(DEFAULT_PERK_SERVICE_SETTINGS);
   const [emailInput, setEmailInput] = useState('');
   const [showEmailInput, setShowEmailInput] = useState(false);
   const [approvalCode, setApprovalCode] = useState('');
@@ -163,6 +168,7 @@ export function ApplyDiscountScreen({
   useEffect(() => {
     loadInventoryProducts();
     refreshUsage();
+    void loadPerkServiceSettings().then((settings) => setPerkServiceSettings(settings));
   }, []);
 
   function confirmDiscard(action: () => void) {
@@ -226,17 +232,19 @@ export function ApplyDiscountScreen({
   }
 
   const todayYmd = formatDateInput(new Date());
-  const isServiceSuspended = !isPerkServiceLiftedForDate(todayYmd);
+  const isServiceGloballySuspended = perkServiceSettings.isSuspended;
+  const isServiceSuspended = !isPerkServiceLiftedForDate(perkServiceSettings, todayYmd);
+  const reopenWindowsSummary = formatPerkReopenWindowsSummary(perkServiceSettings.reopenWindows);
 
   function showSuspendedNotice() {
-    platformAlert(
-      'Service Suspended',
-      'Product Charging and Discount is currently suspended (temporarily open on Dec 23 - 25, 2026 and Dec 30, 2026 - Jan 1, 2027).'
-    );
+    const noticeMessage = reopenWindowsSummary
+      ? `Product Charging and Discount is currently suspended (temporarily open on ${reopenWindowsSummary}).`
+      : 'Product Charging and Discount is currently suspended until further notice.';
+    platformAlert('Service Suspended', noticeMessage);
     onToast?.({
       tone: 'error',
       title: 'Service Suspended',
-      message: 'Product Charging and Discount is currently suspended (temporarily open on Dec 23 - 25, 2026 and Dec 30, 2026 - Jan 1, 2027).',
+      message: noticeMessage,
     });
   }
 
@@ -348,12 +356,19 @@ export function ApplyDiscountScreen({
       return;
     }
 
-    if (!isPerkServiceLiftedForDate(transactionDate)) {
-      setSubmitStatus('Transactions are only allowed for Dec 23 - 25, 2026 and Dec 30, 2026 - Jan 1, 2027.');
+    if (!isPerkServiceLiftedForDate(perkServiceSettings, transactionDate)) {
+      const dateNotCoveredMsg = reopenWindowsSummary
+        ? `Product Charging and Discount is only open for ${reopenWindowsSummary}.`
+        : 'Product Charging and Discount is currently suspended until further notice.';
+      setSubmitStatus(
+        reopenWindowsSummary
+          ? `Transactions are only allowed for ${reopenWindowsSummary}.`
+          : 'Transactions are currently suspended until further notice.'
+      );
       onToast?.({
         tone: 'warning',
         title: 'Date Not Covered',
-        message: 'Product Charging and Discount is only open for Dec 23 - 25, 2026 and Dec 30, 2026 - Jan 1, 2027.',
+        message: dateNotCoveredMsg,
       });
       return;
     }
@@ -499,37 +514,79 @@ export function ApplyDiscountScreen({
           }
         >
           {/* Suspension / Temporary Lift Notice Banner */}
-          {isServiceSuspended ? (
-            <View style={styles.suspendedBanner}>
-              <View style={styles.suspendedIconBadge}>
-                <AlertTriangle size={18} color="#991b1b" strokeWidth={2.5} />
+          {isServiceGloballySuspended ? (
+            isServiceSuspended ? (
+              <View style={styles.suspendedBanner}>
+                <View style={styles.suspendedIconBadge}>
+                  <AlertTriangle size={18} color="#991b1b" strokeWidth={2.5} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.suspendedBannerTitle}>Service Suspended</Text>
+                  <Text style={styles.suspendedBannerText}>
+                    {perkServiceSettings.reopenWindows.length > 0 ? (
+                      <>
+                        Product Charging &amp; Discount is currently suspended and applications are disabled. It will temporarily reopen on{' '}
+                        {perkServiceSettings.reopenWindows.map((win, idx) => {
+                          const total = perkServiceSettings.reopenWindows.length;
+                          const separator =
+                            idx === 0
+                              ? ''
+                              : idx === total - 1
+                                ? total === 2
+                                  ? ' and '
+                                  : ', and '
+                                : ', ';
+                          return (
+                            <Text key={`${win.start}-${win.end}`}>
+                              {separator}
+                              <Text style={styles.suspendedBannerDateBold}>
+                                {formatPerkReopenWindowLabel(win)}
+                              </Text>
+                            </Text>
+                          );
+                        })}
+                        .
+                      </>
+                    ) : (
+                      'Product Charging & Discount is currently suspended and applications are disabled until further notice.'
+                    )}
+                  </Text>
+                </View>
               </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.suspendedBannerTitle}>Service Suspended</Text>
-                <Text style={styles.suspendedBannerText}>
-                  Product Charging &amp; Discount is currently suspended and applications are disabled. It will temporarily reopen on{' '}
-                  <Text style={styles.suspendedBannerDateBold}>Dec 23–25, 2026</Text>
-                  {' '}and{' '}
-                  <Text style={styles.suspendedBannerDateBold}>Dec 30, 2026 – Jan 1, 2027</Text>.
-                </Text>
+            ) : (
+              <View style={styles.liftedBanner}>
+                <View style={styles.liftedIconBadge}>
+                  <CalendarDays size={18} color="#15803d" strokeWidth={2.5} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.liftedBannerTitle}>Suspension Temporarily Lifted</Text>
+                  <Text style={styles.liftedBannerText}>
+                    Product Charging and Discount is temporarily open for{' '}
+                    {perkServiceSettings.reopenWindows.map((win, idx) => {
+                      const total = perkServiceSettings.reopenWindows.length;
+                      const separator =
+                        idx === 0
+                          ? ''
+                          : idx === total - 1
+                            ? total === 2
+                              ? ' and '
+                              : ', and '
+                            : ', ';
+                      return (
+                        <Text key={`${win.start}-${win.end}`}>
+                          {separator}
+                          <Text style={styles.liftedBannerDateBold}>
+                            {formatPerkReopenWindowLabel(win)}
+                          </Text>
+                        </Text>
+                      );
+                    })}
+                    .
+                  </Text>
+                </View>
               </View>
-            </View>
-          ) : (
-            <View style={styles.liftedBanner}>
-              <View style={styles.liftedIconBadge}>
-                <CalendarDays size={18} color="#15803d" strokeWidth={2.5} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.liftedBannerTitle}>Suspension Temporarily Lifted</Text>
-                <Text style={styles.liftedBannerText}>
-                  Product Charging and Discount is temporarily open for{' '}
-                  <Text style={styles.liftedBannerDateBold}>Dec 23–25, 2026</Text>
-                  {' '}and{' '}
-                  <Text style={styles.liftedBannerDateBold}>Dec 30, 2026 – Jan 1, 2027</Text>.
-                </Text>
-              </View>
-            </View>
-          )}
+            )
+          ) : null}
 
           <View style={styles.modeGrid}>
             <ModeCard

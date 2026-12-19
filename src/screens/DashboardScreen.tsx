@@ -413,7 +413,7 @@ export function DashboardScreen({
     }
     platformAlert(
       'Service Suspended',
-      'Product Charging and Discount is currently suspended (temporarily open on Dec 23 - 25, 2026 and Dec 30, 2026 - Jan 1, 2027).'
+      'Product Charging and Discount is currently suspended.'
     );
   };
 

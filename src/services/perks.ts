@@ -215,3 +215,103 @@ export async function loadPerkAccessStatus(): Promise<PerkAccessStatus> {
     };
   }
 }
+
+export type PerkReopenWindow = {
+  start: string;
+  end: string;
+};
+
+export type PerkServiceSettings = {
+  isSuspended: boolean;
+  reopenWindows: PerkReopenWindow[];
+};
+
+export const DEFAULT_PERK_SERVICE_SETTINGS: PerkServiceSettings = {
+  isSuspended: true,
+  reopenWindows: [
+    { start: '2026-12-23', end: '2026-12-25' },
+    { start: '2026-12-30', end: '2027-01-01' },
+  ],
+};
+
+const PERK_SERVICE_SETTINGS_CACHE_KEY = 'perk_service_settings_v1';
+
+const SHORT_MONTHS = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+] as const;
+
+export function formatPerkReopenWindowLabel(window: PerkReopenWindow): string {
+  const sParts = window.start.split('-').map(Number);
+  const eParts = window.end.split('-').map(Number);
+  if (sParts.length !== 3 || eParts.length !== 3 || sParts.some(Number.isNaN) || eParts.some(Number.isNaN)) {
+    return `${window.start} – ${window.end}`;
+  }
+  const [sy, sm, sd] = sParts;
+  const [ey, em, ed] = eParts;
+  const sMonth = SHORT_MONTHS[sm - 1] ?? String(sm);
+  const eMonth = SHORT_MONTHS[em - 1] ?? String(em);
+
+  if (sy === ey && sm === em && sd === ed) {
+    return `${sMonth} ${sd}, ${sy}`;
+  }
+  if (sy === ey && sm === em) {
+    return `${sMonth} ${sd}–${ed}, ${sy}`;
+  }
+  if (sy === ey) {
+    return `${sMonth} ${sd} – ${eMonth} ${ed}, ${sy}`;
+  }
+  return `${sMonth} ${sd}, ${sy} – ${eMonth} ${ed}, ${ey}`;
+}
+
+export function formatPerkReopenWindowsSummary(windows: ReadonlyArray<PerkReopenWindow>): string {
+  if (!windows.length) return '';
+  const labels = windows.map(formatPerkReopenWindowLabel);
+  if (labels.length === 1) return labels[0];
+  if (labels.length === 2) return `${labels[0]} and ${labels[1]}`;
+  return `${labels.slice(0, -1).join(', ')}, and ${labels[labels.length - 1]}`;
+}
+
+export function isPerkServiceLiftedForDate(
+  settings: PerkServiceSettings,
+  ymd: string,
+): boolean {
+  if (!settings.isSuspended) return true;
+  return settings.reopenWindows.some((w) => w.start && w.end && ymd >= w.start && ymd <= w.end);
+}
+
+export async function loadPerkServiceSettings(): Promise<PerkServiceSettings> {
+  try {
+    const { data, error } = await supabase.rpc('get_perk_service_settings');
+    if (error) {
+      throw error;
+    }
+
+    const row = Array.isArray(data) ? data[0] : data;
+    const rawWindows = Array.isArray(row?.reopen_windows) ? row.reopen_windows : [];
+    const reopenWindows: PerkReopenWindow[] = rawWindows
+      .map((item: unknown) => {
+        if (!item || typeof item !== 'object') return null;
+        const record = item as Record<string, unknown>;
+        const start = typeof record.start === 'string' ? record.start.trim() : '';
+        const end = typeof record.end === 'string' ? record.end.trim() : '';
+        if (!start || !end) return null;
+        return { start, end };
+      })
+      .filter((w: PerkReopenWindow | null): w is PerkReopenWindow => Boolean(w))
+      .sort((a: PerkReopenWindow, b: PerkReopenWindow) => a.start.localeCompare(b.start));
+
+    const result: PerkServiceSettings = {
+      isSuspended: Boolean(row?.is_suspended),
+      reopenWindows,
+    };
+    await setCacheJSON(PERK_SERVICE_SETTINGS_CACHE_KEY, result);
+    return result;
+  } catch {
+    const cached = await getCacheJSON<PerkServiceSettings>(PERK_SERVICE_SETTINGS_CACHE_KEY);
+    if (cached) {
+      return cached;
+    }
+    return DEFAULT_PERK_SERVICE_SETTINGS;
+  }
+}
