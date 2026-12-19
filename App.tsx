@@ -1054,11 +1054,8 @@ export default function App() {
     } else if (draft.intent === 'draft_esarf_request') {
       setActiveQuickRequestScreen('apply_esarf');
     } else {
-      void ensurePerksAllowed().then((allowed) => {
-        if (allowed) {
-          setActiveQuickRequestScreen('apply_discount');
-        }
-      });
+      setAssistantDraft(draft);
+      setActiveQuickRequestScreen('apply_discount');
     }
   }
 
@@ -1068,30 +1065,7 @@ export default function App() {
     setEditingRequest(null);
   }
 
-  async function ensurePerksAllowed(): Promise<boolean> {
-    if (perkAccessStatus.isBlocked) {
-      setShowPerksBlockedModal(true);
-      return false;
-    }
-    const latest = await loadPerkAccessStatus();
-    setPerkAccessStatus(latest);
-    if (latest.isBlocked) {
-      setShowPerksBlockedModal(true);
-      return false;
-    }
-    return true;
-  }
-
   function openQuickRequest(screen: QuickRequestScreen) {
-    if (screen === 'apply_discount') {
-      void ensurePerksAllowed().then((allowed) => {
-        if (!allowed) return;
-        setAssistantDraft(null);
-        setEditingRequest(null);
-        setActiveQuickRequestScreen(screen);
-      });
-      return;
-    }
     setAssistantDraft(null);
     setEditingRequest(null);
     setActiveQuickRequestScreen(screen);
@@ -1993,14 +1967,6 @@ export default function App() {
           <BottomTabBar
             activeTab={activeTab}
             onChange={(tab) => {
-              if (tab === 'perks') {
-                void ensurePerksAllowed().then((allowed) => {
-                  if (!allowed) return;
-                  closeQuickRequest();
-                  setActiveTab('perks');
-                });
-                return;
-              }
               closeQuickRequest();
               setActiveTab(tab);
             }}

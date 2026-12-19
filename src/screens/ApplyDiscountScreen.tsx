@@ -15,10 +15,12 @@ import {
   formatPerkReopenWindowLabel,
   formatPerkReopenWindowsSummary,
   isPerkServiceLiftedForDate,
+  loadPerkAccessStatus,
   loadPerkServiceSettings,
   loadPerkUsage,
   startPerkRequest,
   verifyPerkRequest,
+  type PerkAccessStatus,
   type PerkProductInput,
   type PerkServiceSettings,
   type PerkUsage,
@@ -88,6 +90,7 @@ export function ApplyDiscountScreen({
       await Promise.allSettled([
         loadPerkUsage().then((res) => setUsage(res)),
         loadPerkServiceSettings().then((settings) => setPerkServiceSettings(settings)),
+        loadPerkAccessStatus().then((status) => setPerkAccessStatus(status)),
         Promise.resolve(onRefresh?.()),
       ]);
     } finally {
@@ -117,6 +120,7 @@ export function ApplyDiscountScreen({
   const [submitStatus, setSubmitStatus] = useState('');
   const [usage, setUsage] = useState<PerkUsage | null>(null);
   const [perkServiceSettings, setPerkServiceSettings] = useState<PerkServiceSettings>(DEFAULT_PERK_SERVICE_SETTINGS);
+  const [perkAccessStatus, setPerkAccessStatus] = useState<PerkAccessStatus | null>(null);
   const [emailInput, setEmailInput] = useState('');
   const [showEmailInput, setShowEmailInput] = useState(false);
   const [approvalCode, setApprovalCode] = useState('');
@@ -169,7 +173,14 @@ export function ApplyDiscountScreen({
     loadInventoryProducts();
     refreshUsage();
     void loadPerkServiceSettings().then((settings) => setPerkServiceSettings(settings));
+    void loadPerkAccessStatus().then((status) => setPerkAccessStatus(status));
   }, []);
+
+  useEffect(() => {
+    if (perkAccessStatus?.isBlocked && mode === 'charge') {
+      setMode('cash');
+    }
+  }, [perkAccessStatus?.isBlocked, mode]);
 
   function confirmDiscard(action: () => void) {
     if (!hasUnsavedChanges || isSubmitting || isVerifying) {
@@ -234,7 +245,21 @@ export function ApplyDiscountScreen({
   const todayYmd = formatDateInput(new Date());
   const isServiceGloballySuspended = perkServiceSettings.isSuspended;
   const isServiceSuspended = !isPerkServiceLiftedForDate(perkServiceSettings, todayYmd);
+  const isChargeBlocked = Boolean(perkAccessStatus?.isBlocked);
   const reopenWindowsSummary = formatPerkReopenWindowsSummary(perkServiceSettings.reopenWindows);
+
+  function showChargeBlockedNotice() {
+    const title = perkAccessStatus?.bannerTitle || 'Employee Charge On Hold';
+    const message =
+      perkAccessStatus?.bannerMessage ||
+      'Product Charging is currently on hold for your account. You can still apply for Employee Discount (Cash).';
+    platformAlert(title, message);
+    onToast?.({
+      tone: 'error',
+      title,
+      message,
+    });
+  }
 
   function showSuspendedNotice() {
     const noticeMessage = reopenWindowsSummary
@@ -251,6 +276,11 @@ export function ApplyDiscountScreen({
   function openDatePicker() {
     if (isServiceSuspended) {
       showSuspendedNotice();
+      return;
+    }
+
+    if (mode === 'charge' && isChargeBlocked) {
+      showChargeBlockedNotice();
       return;
     }
     setTempPickerDate(dateStringToDate(transactionDate));
@@ -284,6 +314,11 @@ export function ApplyDiscountScreen({
       showSuspendedNotice();
       return;
     }
+
+    if (mode === 'charge' && isChargeBlocked) {
+      showChargeBlockedNotice();
+      return;
+    }
     setProductLines((current) => [
       ...current,
       { id: String(Date.now()), productName: 'Select product', quantity: '0', unitPrice: '0.00' },
@@ -293,6 +328,11 @@ export function ApplyDiscountScreen({
   function removeLastProductLine() {
     if (isServiceSuspended) {
       showSuspendedNotice();
+      return;
+    }
+
+    if (mode === 'charge' && isChargeBlocked) {
+      showChargeBlockedNotice();
       return;
     }
     setProductLines((current) => {
@@ -353,6 +393,11 @@ export function ApplyDiscountScreen({
 
     if (isServiceSuspended) {
       showSuspendedNotice();
+      return;
+    }
+
+    if (mode === 'charge' && isChargeBlocked) {
+      showChargeBlockedNotice();
       return;
     }
 
@@ -420,6 +465,11 @@ export function ApplyDiscountScreen({
   async function verifyCode() {
     if (isServiceSuspended) {
       showSuspendedNotice();
+      return;
+    }
+
+    if (mode === 'charge' && isChargeBlocked) {
+      showChargeBlockedNotice();
       return;
     }
 
@@ -521,11 +571,11 @@ export function ApplyDiscountScreen({
                   <AlertTriangle size={18} color="#991b1b" strokeWidth={2.5} />
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.suspendedBannerTitle}>Service Suspended</Text>
+                  <Text style={styles.suspendedBannerTitle}>Service On Hold</Text>
                   <Text style={styles.suspendedBannerText}>
                     {perkServiceSettings.reopenWindows.length > 0 ? (
                       <>
-                        Product Charging &amp; Discount is currently suspended and applications are disabled. It will temporarily reopen on{' '}
+                        Product Charging &amp; Discount is currently on hold and applications are disabled. It will temporarily resume on{' '}
                         {perkServiceSettings.reopenWindows.map((win, idx) => {
                           const total = perkServiceSettings.reopenWindows.length;
                           const separator =
@@ -597,13 +647,36 @@ export function ApplyDiscountScreen({
               onPress={isServiceSuspended ? showSuspendedNotice : () => setMode('cash')}
             />
             <ModeCard
-              active={mode === 'charge'}
-              icon={<ShoppingCart size={20} color={colors.primary} strokeWidth={2.7} />}
+              active={mode === 'charge' && !isChargeBlocked}
+              icon={<ShoppingCart size={20} color={isChargeBlocked ? '#94a3b8' : colors.primary} strokeWidth={2.7} />}
               title="Employee Charge (Credit)"
-              detail="PHP 3,000 per transaction"
-              onPress={isServiceSuspended ? showSuspendedNotice : () => setMode('charge')}
+              detail={isChargeBlocked ? 'Temporarily on hold for your account' : 'PHP 3,000 per transaction'}
+              onPress={
+                isServiceSuspended
+                  ? showSuspendedNotice
+                  : isChargeBlocked
+                    ? showChargeBlockedNotice
+                    : () => setMode('charge')
+              }
             />
           </View>
+
+          {!isServiceSuspended && isChargeBlocked ? (
+            <View style={styles.suspendedBanner}>
+              <View style={styles.suspendedIconBadge}>
+                <AlertTriangle size={18} color="#991b1b" strokeWidth={2.5} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.suspendedBannerTitle}>
+                  {perkAccessStatus?.bannerTitle || 'Employee Charge On Hold'}
+                </Text>
+                <Text style={styles.suspendedBannerText}>
+                  {perkAccessStatus?.bannerMessage ||
+                    'Employee Charge (Credit) is currently on hold for your account. Employee Discount (Cash) remains available.'}
+                </Text>
+              </View>
+            </View>
+          ) : null}
 
           <View style={styles.formCard}>
             <View style={styles.cardTitleRow}>
