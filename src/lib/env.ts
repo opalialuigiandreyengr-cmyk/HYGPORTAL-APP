@@ -2,6 +2,7 @@ declare const process: {
   env: Record<string, string | undefined>;
 };
 
+
 export const env = {
   supabaseUrl: process.env.EXPO_PUBLIC_SUPABASE_URL || 'https://dkabosehgvldiwtdmvxh.supabase.co',
   supabaseAnonKey: process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRrYWJvc2VoZ3ZsZGl3dGRtdnhoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzg0MDUyMTMsImV4cCI6MjA5Mzk4MTIxM30.bWkX7qAPi4iRMZZ2Vf3oYuE2fHW3bBHWJ_8wuibzTUo',
