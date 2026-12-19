@@ -17,6 +17,10 @@ export type EsarfDraftEntry = {
   reason: string;
   actualHours?: string;
   eventName?: string;
+  offsetSourceRequestId?: string;
+  offsetSourceTransactionId?: string;
+  offsetSourceLabel?: string;
+  offsetSourceReason?: string;
   proof?: any;
   proofs?: any[];
   workflowSteps?: any[];

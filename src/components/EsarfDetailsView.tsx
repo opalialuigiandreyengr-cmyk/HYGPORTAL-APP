@@ -111,6 +111,10 @@ export type ParsedEsarfEntry = {
   proofSource?: 'photo_proof' | 'gallery' | 'camera';
   proofs?: ParsedEsarfProof[];
   eventName?: string;
+  offsetSourceRequestId?: string;
+  offsetSourceTransactionId?: string;
+  offsetSourceLabel?: string;
+  offsetSourceReason?: string;
 };
 
 export function parseProofsFromReasonText(text?: string | null): ParsedEsarfProof[] {
@@ -677,6 +681,15 @@ export function parseEsarfEntries(item: {
         const eventMatch = rawReasonText.match(/\[Event:\s*([^\]]+)\]/i);
         const parsedEventName = eventMatch ? eventMatch[1].trim() : undefined;
 
+        const offsetSourceIdMatch = rawReasonText.match(/\[OffsetSourceId:\s*([^\]]+)\]/i);
+        const offsetSourceTxIdMatch = rawReasonText.match(/\[OffsetSourceTxId:\s*([^\]]+)\]/i);
+        const offsetSourceLabelMatch = rawReasonText.match(/\[OffsetSource:\s*([^\]]+)\]/i);
+        const offsetSourceReasonMatch = rawReasonText.match(/\[OffsetSourceReason:\s*([^\]]+)\]/i);
+        const parsedOffsetSourceId = offsetSourceIdMatch ? offsetSourceIdMatch[1].trim() : undefined;
+        const parsedOffsetSourceTxId = offsetSourceTxIdMatch ? offsetSourceTxIdMatch[1].trim() : undefined;
+        const parsedOffsetSourceLabel = offsetSourceLabelMatch ? offsetSourceLabelMatch[1].trim() : undefined;
+        const parsedOffsetSourceReason = offsetSourceReasonMatch ? offsetSourceReasonMatch[1].trim() : undefined;
+
         const breakMatch = rawReasonText.match(/\[Break:\s*([^\]-]+)\s*-\s*([^\]]+)\]/i);
         const breakTimeFrom = breakMatch ? breakMatch[1].trim() : (item as any)?.break_from ? stripSecondsFromTimeString((item as any).break_from) : undefined;
         const breakTimeTo = breakMatch ? breakMatch[2].trim() : (item as any)?.break_to ? stripSecondsFromTimeString((item as any).break_to) : undefined;
@@ -693,6 +706,10 @@ export function parseEsarfEntries(item: {
           .replace(/\[ProofSource:\s*[^\]]+\]\s*/gi, '')
           .replace(/\[Store:\s*[^\]]+\]\s*/gi, '')
           .replace(/\[Event:\s*[^\]]+\]\s*/gi, '')
+          .replace(/\[OffsetSourceId:\s*[^\]]+\]\s*/gi, '')
+          .replace(/\[OffsetSourceTxId:\s*[^\]]+\]\s*/gi, '')
+          .replace(/\[OffsetSource:\s*[^\]]+\]\s*/gi, '')
+          .replace(/\[OffsetSourceReason:\s*[^\]]+\]\s*/gi, '')
           .replace(/\[Break:\s*[^\]]+\]\s*/gi, '')
           .replace(/\[Pre-?Approved(?::\s*[^\]]+)?\]\s*/gi, '')
           .trim();
@@ -761,6 +778,10 @@ export function parseEsarfEntries(item: {
           breakTime,
           reason: cleanReasonText || 'No reason provided.',
           eventName: parsedEventName,
+          offsetSourceRequestId: parsedOffsetSourceId,
+          offsetSourceTransactionId: parsedOffsetSourceTxId,
+          offsetSourceLabel: parsedOffsetSourceLabel,
+          offsetSourceReason: parsedOffsetSourceReason,
           isRejected: isEntryRejected,
           proofUrl,
           proofTime,
@@ -801,6 +822,15 @@ export function parseEsarfEntries(item: {
   const eventMatch = rawReason.match(/\[Event:\s*([^\]]+)\]/i);
   const parsedEventName = eventMatch ? eventMatch[1].trim() : undefined;
 
+  const offsetSourceIdMatch = rawReason.match(/\[OffsetSourceId:\s*([^\]]+)\]/i);
+  const offsetSourceTxIdMatch = rawReason.match(/\[OffsetSourceTxId:\s*([^\]]+)\]/i);
+  const offsetSourceLabelMatch = rawReason.match(/\[OffsetSource:\s*([^\]]+)\]/i);
+  const offsetSourceReasonMatch = rawReason.match(/\[OffsetSourceReason:\s*([^\]]+)\]/i);
+  const parsedOffsetSourceId = (item as any)?.source_offset_request_id || (offsetSourceIdMatch ? offsetSourceIdMatch[1].trim() : undefined);
+  const parsedOffsetSourceTxId = (item as any)?.source_offset_transaction_id || (offsetSourceTxIdMatch ? offsetSourceTxIdMatch[1].trim() : undefined);
+  const parsedOffsetSourceLabel = offsetSourceLabelMatch ? offsetSourceLabelMatch[1].trim() : undefined;
+  const parsedOffsetSourceReason = offsetSourceReasonMatch ? offsetSourceReasonMatch[1].trim() : undefined;
+
   const breakMatch = rawReason.match(/\[Break:\s*([^\]-]+)\s*-\s*([^\]]+)\]/i);
   const breakTimeFrom = breakMatch ? breakMatch[1].trim() : (item as any)?.break_from ? stripSecondsFromTimeString((item as any).break_from) : undefined;
   const breakTimeTo = breakMatch ? breakMatch[2].trim() : (item as any)?.break_to ? stripSecondsFromTimeString((item as any).break_to) : undefined;
@@ -817,6 +847,10 @@ export function parseEsarfEntries(item: {
     .replace(/\[ProofSource:\s*[^\]]+\]\s*/gi, '')
     .replace(/\[Store:\s*[^\]]+\]\s*/gi, '')
     .replace(/\[Event:\s*[^\]]+\]\s*/gi, '')
+    .replace(/\[OffsetSourceId:\s*[^\]]+\]\s*/gi, '')
+    .replace(/\[OffsetSourceTxId:\s*[^\]]+\]\s*/gi, '')
+    .replace(/\[OffsetSource:\s*[^\]]+\]\s*/gi, '')
+    .replace(/\[OffsetSourceReason:\s*[^\]]+\]\s*/gi, '')
     .replace(/\[Break:\s*[^\]]+\]\s*/gi, '')
     .replace(/\[Pre-?Approved(?::\s*[^\]]+)?\]\s*/gi, '')
     .trim();
@@ -918,6 +952,10 @@ export function parseEsarfEntries(item: {
       breakTime,
       reason: cleanReason || 'No reason provided.',
       eventName: parsedEventName,
+      offsetSourceRequestId: parsedOffsetSourceId,
+      offsetSourceTransactionId: parsedOffsetSourceTxId,
+      offsetSourceLabel: parsedOffsetSourceLabel,
+      offsetSourceReason: parsedOffsetSourceReason,
       isRejected: rawReason.includes('[REJECTED]'),
       proofUrl,
       proofTime,
@@ -1924,6 +1962,26 @@ export function EsarfCardView({
         </View>
       </View>
 
+      {/* Offset Basis / Approved Offset Source Request (shown to approvers & requester) */}
+      {entry.offsetSourceLabel || entry.offsetSourceReason ? (
+        <View style={styles.offsetBasisCard}>
+          <View style={styles.offsetBasisHeader}>
+            <Clock3 size={13} color="#047857" strokeWidth={2.4} />
+            <Text style={styles.offsetBasisTitle}>Offset Basis (Approved Offset Request)</Text>
+          </View>
+          {entry.offsetSourceLabel ? (
+            <Text style={[styles.offsetBasisValue, isEntryRejected && styles.dashedText]}>
+              {entry.offsetSourceLabel}
+            </Text>
+          ) : null}
+          {entry.offsetSourceReason ? (
+            <Text style={[styles.offsetBasisReason, isEntryRejected && styles.dashedText]}>
+              Reason: “{entry.offsetSourceReason}”
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+
       {/* Hours Adjusted Indicator & Reason (shown when approver edited total hours) */}
       {entry.isHoursEdited || entry.originalHours || entry.adjustmentReason ? (
         <View style={styles.hoursAdjustmentCard}>
@@ -2594,6 +2652,39 @@ const styles = StyleSheet.create({
     borderColor: '#fde68a',
     padding: 9,
     gap: 5,
+  },
+  offsetBasisCard: {
+    marginTop: 8,
+    backgroundColor: '#f0fdf4',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#bbf7d0',
+    padding: 9,
+    gap: 3,
+  },
+  offsetBasisHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  offsetBasisTitle: {
+    fontSize: 11,
+    fontWeight: fontWeights.bold,
+    color: '#047857',
+    textTransform: 'uppercase',
+    letterSpacing: 0.3,
+  },
+  offsetBasisValue: {
+    fontSize: 12.5,
+    fontWeight: fontWeights.bold,
+    color: '#065f46',
+  },
+  offsetBasisReason: {
+    fontSize: 12,
+    lineHeight: 17,
+    color: '#047857',
+    fontStyle: 'italic',
+    marginTop: 2,
   },
   hoursAdjustmentHeader: {
     flexDirection: 'row',

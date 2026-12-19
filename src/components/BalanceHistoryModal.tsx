@@ -640,13 +640,37 @@ export function BalanceHistoryPage({
   );
 }
 
+function stripHistoryMetaTags(text: string): string {
+  return text
+    .replace(/\[Actual:\s*[\d.]+\s*hrs?\]\s*/gi, '')
+    .replace(/\[(?:OrigHours|OriginalHours):\s*[\d.]+\s*hrs?\]\s*/gi, '')
+    .replace(/\[(?:AdjustmentReason|AdjReason):\s*[^\]]+\]\s*/gi, '')
+    .replace(/\[Proof:\s*[^\]]+\]\s*/gi, '')
+    .replace(/\[ProofTime:\s*[^\]]+\]\s*/gi, '')
+    .replace(/\[ProofLoc:\s*[^\]]+\]\s*/gi, '')
+    .replace(/\[ProofId:\s*[^\]]+\]\s*/gi, '')
+    .replace(/\[ProofSource:\s*[^\]]+\]\s*/gi, '')
+    .replace(/\[Store:\s*[^\]]+\]\s*/gi, '')
+    .replace(/\[Event:\s*[^\]]+\]\s*/gi, '')
+    .replace(/\[OffsetSourceId:\s*[^\]]+\]\s*/gi, '')
+    .replace(/\[OffsetSourceTxId:\s*[^\]]+\]\s*/gi, '')
+    .replace(/\[OffsetSource:\s*([^\]]+)\]\s*/gi, 'Basis: $1 ')
+    .replace(/\[OffsetSourceReason:\s*([^\]]+)\]\s*/gi, '($1) ')
+    .replace(/\[Break:\s*[^\]]+\]\s*/gi, '')
+    .replace(/\[Pre-?Approved(?::\s*[^\]]+)?\]\s*/gi, '')
+    .trim();
+}
+
 function formatHistoryReason(reason?: string | null): FormattedHistoryEntry[] | null {
   const text = reason?.trim() ?? '';
   if (!text) return null;
 
   const entryPattern = /\[Entry\s+\d+\]\s*\(([^)]+)\)\s*(.*?)\s*\):\s*([\s\S]*?)(?=\s*\[Entry\s+\d+\]\s*\(|$)/g;
   const entries = Array.from(text.matchAll(entryPattern));
-  if (entries.length === 0) return [{ note: text }];
+  if (entries.length === 0) {
+    const cleaned = stripHistoryMetaTags(text);
+    return cleaned ? [{ note: cleaned }] : null;
+  }
 
   return entries.map((entry) => {
     const transaction = entry[1].trim();
@@ -668,7 +692,7 @@ function formatHistoryReason(reason?: string | null): FormattedHistoryEntry[] | 
       details = `${dateLabel} · ${timeLabel} · ${hours} hrs`;
     }
 
-    return { transaction, details, note: entry[3].trim() };
+    return { transaction, details, note: stripHistoryMetaTags(entry[3]) };
   });
 }
 

@@ -93,6 +93,14 @@ import {
   type EsarfDraft,
 } from '../services/esarfDrafts';
 import { removeCacheItem } from '../lib/localCache';
+import {
+  fetchOffsetHistory,
+  invalidateBalanceHistoryCache,
+  loadCachedOffsetHistory,
+  parseOffsetSourceRequestIdFromReason,
+  parseOffsetSourceTransactionIdFromReason,
+  type BalanceHistoryItem,
+} from '../services/balanceHistory';
 import { checkApproverActiveViewing, type ActiveViewerInfo } from '../services/requestViewerLock';
 import { isAppOnline, useNetworkStatus } from '../services/network';
 import { invalidateRequestsCache, getMyRequestsCacheKey } from '../services/requests';
@@ -165,6 +173,10 @@ export type EsarfEntry = {
   proofs?: EsarfAttachment[];
   eventId?: string;
   eventName?: string;
+  offsetSourceRequestId?: string;
+  offsetSourceTransactionId?: string;
+  offsetSourceLabel?: string;
+  offsetSourceReason?: string;
   dutyStoreId?: string | null;
   dutyStoreName?: string | null;
   workflowSteps?: WorkflowStep[];
@@ -650,6 +662,11 @@ export function ApplyEsarfScreen({
   const [availableEvents, setAvailableEvents] = useState<PortalEventActivity[]>([]);
   const [activeEventModalIndex, setActiveEventModalIndex] = useState<number | null>(null);
   const [eventSearchQuery, setEventSearchQuery] = useState('');
+  const [availableOffsetRequests, setAvailableOffsetRequests] = useState<BalanceHistoryItem[]>([]);
+  const [loadingOffsetRequests, setLoadingOffsetRequests] = useState(false);
+  const [activeOffsetModalIndex, setActiveOffsetModalIndex] = useState<number | null>(null);
+  const [offsetSearchQuery, setOffsetSearchQuery] = useState('');
+  const [expandedOffsetReasonIds, setExpandedOffsetReasonIds] = useState<Set<string>>(new Set());
 
   // Default Approval Workflow State (Employee's original route approvers)
   const [defaultWorkflowSteps, setDefaultWorkflowSteps] = useState<WorkflowStep[]>([]);
@@ -779,10 +796,29 @@ export function ApplyEsarfScreen({
         }
       })
       .catch((err) => console.warn('Error loading active events:', err));
+
+    // 3. Load approved offset requests from offset balance history
+    if (!isPreApprovedMode) {
+      loadCachedOffsetHistory(employeeId || undefined)
+        .then((cached) => {
+          if (isMounted && cached.length > 0) {
+            setAvailableOffsetRequests(cached);
+          }
+        })
+        .catch(() => { });
+
+      fetchOffsetHistory(undefined, employeeId || undefined, false)
+        .then((items) => {
+          if (isMounted && items) {
+            setAvailableOffsetRequests(items);
+          }
+        })
+        .catch(() => { });
+    }
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [employeeId, isPreApprovedMode]);
 
   function handleSelectEvent(index: number, event: PortalEventActivity) {
     const currentEntry = entries[index];
@@ -836,6 +872,176 @@ export function ApplyEsarfScreen({
         ...current,
         eventId: undefined,
         eventName: undefined,
+      };
+      return next;
+    });
+  }
+
+  function getOffsetItemKey(item: Pick<BalanceHistoryItem, 'id' | 'requestId'>): string {
+    return item.requestId ? `req_${String(item.requestId)}` : `tx_${String(item.id)}`;
+  }
+
+  function getEntryOffsetSourceKey(entry?: Pick<EsarfEntry, 'offsetSourceRequestId' | 'offsetSourceTransactionId'> | null): string {
+    if (!entry) return '';
+    if (entry.offsetSourceRequestId) return `req_${String(entry.offsetSourceRequestId)}`;
+    if (entry.offsetSourceTransactionId) return `tx_${String(entry.offsetSourceTransactionId)}`;
+    return '';
+  }
+
+  const editingOffsetSourceKey = useMemo(() => {
+    if (!editingRequest) return null;
+    const reqId =
+      (editingRequest as any).source_offset_request_id ||
+      parseOffsetSourceRequestIdFromReason(editingRequest.reason);
+    if (reqId) return `req_${String(reqId)}`;
+    const txId =
+      (editingRequest as any).source_offset_transaction_id ||
+      parseOffsetSourceTransactionIdFromReason(editingRequest.reason);
+    if (txId) return `tx_${String(txId)}`;
+    return null;
+  }, [editingRequest]);
+
+  const approvedOffsetCredits = useMemo(() => {
+    const now = Date.now();
+    return availableOffsetRequests
+      .filter((item) => {
+        if (item.type !== 'offset' || item.amount <= 0) return false;
+        if (item.category !== 'earn') return false;
+        if (!item.requestId && !item.id) return false;
+        const statusLower = (item.status || '').toLowerCase().trim();
+        if (
+          statusLower.includes('reject') ||
+          statusLower.includes('denied') ||
+          statusLower.includes('cancel') ||
+          statusLower === 'pending' ||
+          statusLower === 'submitted' ||
+          statusLower.includes('pre_approved') ||
+          statusLower.includes('pre-approved')
+        ) {
+          return false;
+        }
+        if (item.expiresAt && new Date(item.expiresAt).getTime() <= now) {
+          return false;
+        }
+        return true;
+      })
+      .map((item) => {
+        let baseRemaining = item.remainingAmount ?? item.amount;
+        if (
+          editingRequest &&
+          editingOffsetSourceKey &&
+          getOffsetItemKey(item) === editingOffsetSourceKey &&
+          editingRequest.total_hours
+        ) {
+          baseRemaining = Math.min(item.amount, Number((baseRemaining + Number(editingRequest.total_hours)).toFixed(2)));
+        }
+        return {
+          ...item,
+          remainingAmount: Number(Math.max(0, baseRemaining).toFixed(2)),
+        };
+      })
+      .filter((item) => (item.remainingAmount ?? 0) > 0);
+  }, [availableOffsetRequests, editingRequest, editingOffsetSourceKey]);
+
+  const approvedOffsetCreditByKey = useMemo(() => {
+    const map = new Map<string, BalanceHistoryItem>();
+    approvedOffsetCredits.forEach((item) => {
+      map.set(getOffsetItemKey(item), item);
+    });
+    return map;
+  }, [approvedOffsetCredits]);
+
+  function formatOffsetSourceSummary(item: BalanceHistoryItem): string {
+    const dateSource = item.dateFrom || item.date;
+    let dateLabel = '';
+    if (dateSource) {
+      try {
+        const d = new Date(dateSource);
+        if (!Number.isNaN(d.getTime())) {
+          dateLabel = new Intl.DateTimeFormat('en-US', {
+            month: 'short',
+            day: 'numeric',
+            year: 'numeric',
+          }).format(d);
+        }
+      } catch {
+        dateLabel = '';
+      }
+    }
+    const baseTitle = item.subtitle && item.subtitle !== 'ESARF Offset Credit'
+      ? item.subtitle
+      : item.title || 'Approved Offset';
+    return dateLabel
+      ? `${baseTitle} (+${item.amount.toFixed(1)}h) • ${dateLabel}`
+      : `${baseTitle} (+${item.amount.toFixed(1)}h)`;
+  }
+
+  function cleanOffsetSourceReason(reason?: string | null): string {
+    if (!reason) return '';
+    let cleaned = reason.trim();
+    const entryMatch = cleaned.match(/^\[Entry\s+\d+\]\s*\([^)]*\)\s*.*?\([^)]*hrs?\):\s*([\s\S]*)$/i)
+      || cleaned.match(/^\[Entry\s+\d+\]\s*\([^)]*\)\s*.*?:\s+([\s\S]*)$/i);
+    if (entryMatch) {
+      cleaned = entryMatch[1].trim();
+    }
+    return cleaned
+      .replace(/\[Entry\s+\d+\]\s*\([^)]*\)\s*[^:]*:\s*/gi, '')
+      .replace(/\[Actual:\s*[\d.]+\s*hrs?\]\s*/gi, '')
+      .replace(/\[(?:OrigHours|OriginalHours):\s*[\d.]+\s*hrs?\]\s*/gi, '')
+      .replace(/\[(?:AdjustmentReason|AdjReason):\s*[^\]]+\]\s*/gi, '')
+      .replace(/\[Proof:\s*[^\]]+\]\s*/gi, '')
+      .replace(/\[ProofTime:\s*[^\]]+\]\s*/gi, '')
+      .replace(/\[ProofLoc:\s*[^\]]+\]\s*/gi, '')
+      .replace(/\[ProofId:\s*[^\]]+\]\s*/gi, '')
+      .replace(/\[ProofSource:\s*[^\]]+\]\s*/gi, '')
+      .replace(/\[Store:\s*[^\]]+\]\s*/gi, '')
+      .replace(/\[Event:\s*[^\]]+\]\s*/gi, '')
+      .replace(/\[OffsetSourceId:\s*[^\]]+\]\s*/gi, '')
+      .replace(/\[OffsetSource:\s*[^\]]+\]\s*/gi, '')
+      .replace(/\[OffsetSourceReason:\s*[^\]]+\]\s*/gi, '')
+      .replace(/\[Break:\s*[^\]]+\]\s*/gi, '')
+      .replace(/\[Pre-?Approved(?::\s*[^\]]+)?\]\s*/gi, '')
+      .replace(/\[REJECTED\]\s*/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function handleSelectOffsetRequest(index: number, item: BalanceHistoryItem) {
+    if (!item.requestId && !item.id) return;
+    const summaryLabel = formatOffsetSourceSummary(item);
+    const sourceReason = cleanOffsetSourceReason(item.reason);
+    setEntries((prev) => {
+      const next = [...prev];
+      const current = next[index];
+      if (!current) return prev;
+      next[index] = {
+        ...current,
+        offsetSourceRequestId: item.requestId ? String(item.requestId) : undefined,
+        offsetSourceTransactionId: !item.requestId && item.id ? String(item.id) : undefined,
+        offsetSourceLabel: summaryLabel,
+        offsetSourceReason: sourceReason || undefined,
+      };
+      return next;
+    });
+    setValidationErrors((cur) => ({
+      ...cur,
+      [`entry_${index}_offsetSource`]: undefined,
+      [`entry_${index}_offsetBalance`]: undefined,
+    }));
+    setActiveOffsetModalIndex(null);
+  }
+
+  function handleClearOffsetRequest(index: number) {
+    setEntries((prev) => {
+      const next = [...prev];
+      const current = next[index];
+      if (!current) return prev;
+      next[index] = {
+        ...current,
+        offsetSourceRequestId: undefined,
+        offsetSourceTransactionId: undefined,
+        offsetSourceLabel: undefined,
+        offsetSourceReason: undefined,
       };
       return next;
     });
@@ -1265,9 +1471,17 @@ export function ApplyEsarfScreen({
                 .replace(/\[ProofId:\s*[^\]]+\]\s*/gi, '')
                 .replace(/\[ProofSource:\s*[^\]]+\]\s*/gi, '')
                 .replace(/\[Event:\s*[^\]]+\]\s*/gi, '')
+                .replace(/\[OffsetSourceId:\s*[^\]]+\]\s*/gi, '')
+                .replace(/\[OffsetSourceTxId:\s*[^\]]+\]\s*/gi, '')
+                .replace(/\[OffsetSource:\s*[^\]]+\]\s*/gi, '')
+                .replace(/\[OffsetSourceReason:\s*[^\]]+\]\s*/gi, '')
                 .replace(/\[Break:\s*[^\]]+\]\s*/gi, '')
                 .trim(),
               eventName: p.eventName,
+              offsetSourceRequestId: (p as any).offsetSourceRequestId || parseOffsetSourceRequestIdFromReason(editingRequest.reason) || undefined,
+              offsetSourceTransactionId: (p as any).offsetSourceTransactionId || parseOffsetSourceTransactionIdFromReason(editingRequest.reason) || undefined,
+              offsetSourceLabel: (p as any).offsetSourceLabel || undefined,
+              offsetSourceReason: (p as any).offsetSourceReason || undefined,
               proof: entryProofs[0] || null,
               proofs: entryProofs,
             };
@@ -1281,6 +1495,18 @@ export function ApplyEsarfScreen({
         const fallbackProofs = parseProofsFromRawReason(editingRequest.reason || '', dFrom);
         const eventMatch = (editingRequest.reason || '').match(/\[Event:\s*([^\]]+)\]/i);
         const singleEventName = eventMatch ? eventMatch[1].trim() : undefined;
+        const offsetSourceIdMatch = (editingRequest.reason || '').match(/\[OffsetSourceId:\s*([^\]]+)\]/i);
+        const offsetSourceTxIdMatch = (editingRequest.reason || '').match(/\[OffsetSourceTxId:\s*([^\]]+)\]/i);
+        const offsetSourceLabelMatch = (editingRequest.reason || '').match(/\[OffsetSource:\s*([^\]]+)\]/i);
+        const offsetSourceReasonMatch = (editingRequest.reason || '').match(/\[OffsetSourceReason:\s*([^\]]+)\]/i);
+        const singleOffsetSourceId =
+          (editingRequest as any).source_offset_request_id ||
+          (offsetSourceIdMatch ? offsetSourceIdMatch[1].trim() : undefined);
+        const singleOffsetSourceTxId =
+          (editingRequest as any).source_offset_transaction_id ||
+          (offsetSourceTxIdMatch ? offsetSourceTxIdMatch[1].trim() : undefined);
+        const singleOffsetSourceLabel = offsetSourceLabelMatch ? offsetSourceLabelMatch[1].trim() : undefined;
+        const singleOffsetSourceReason = offsetSourceReasonMatch ? offsetSourceReasonMatch[1].trim() : undefined;
         setEntries([
           {
             id: '1',
@@ -1297,8 +1523,16 @@ export function ApplyEsarfScreen({
               .replace(/\[ProofId:\s*[^\]]+\]\s*/gi, '')
               .replace(/\[ProofSource:\s*[^\]]+\]\s*/gi, '')
               .replace(/\[Event:\s*[^\]]+\]\s*/gi, '')
+              .replace(/\[OffsetSourceId:\s*[^\]]+\]\s*/gi, '')
+              .replace(/\[OffsetSourceTxId:\s*[^\]]+\]\s*/gi, '')
+              .replace(/\[OffsetSource:\s*[^\]]+\]\s*/gi, '')
+              .replace(/\[OffsetSourceReason:\s*[^\]]+\]\s*/gi, '')
               .trim(),
             eventName: singleEventName,
+            offsetSourceRequestId: singleOffsetSourceId,
+            offsetSourceTransactionId: singleOffsetSourceTxId,
+            offsetSourceLabel: singleOffsetSourceLabel,
+            offsetSourceReason: singleOffsetSourceReason,
             proof: fallbackProofs[0] || null,
             proofs: fallbackProofs,
           },
@@ -1530,14 +1764,24 @@ export function ApplyEsarfScreen({
 
   const useOffsetBreakdowns = useMemo(() => {
     let runningBalance = effectiveOffsetBalance;
+    const allocatedBySourceId: Record<string, number> = {};
     const breakdownMap: Record<number, UseOffsetBreakdown> = {};
 
     entries.forEach((entry, idx) => {
       const transKeys = parseEntryTransactions(entry.transaction);
       if (transKeys.includes('use_offset')) {
         const hours = getEntryTotalHours(entry);
-        const priorBalance = runningBalance;
-        const balanceRemaining = priorBalance - hours;
+        const sourceKey = getEntryOffsetSourceKey(entry);
+        const sourceCredit = sourceKey
+          ? approvedOffsetCreditByKey.get(sourceKey)
+          : undefined;
+        const alreadyAllocatedForSource = sourceKey
+          ? (allocatedBySourceId[sourceKey] || 0)
+          : 0;
+        const priorBalance = sourceCredit
+          ? Math.max(0, Number(((sourceCredit.remainingAmount ?? sourceCredit.amount) - alreadyAllocatedForSource).toFixed(2)))
+          : runningBalance;
+        const balanceRemaining = Number((priorBalance - hours).toFixed(2));
         const isExceeded = (priorBalance <= 0 && hours > 0) || (hours > 0 && hours > priorBalance);
         const hasZeroBalance = priorBalance <= 0;
 
@@ -1549,12 +1793,15 @@ export function ApplyEsarfScreen({
           hasZeroBalance,
         };
 
-        runningBalance = Math.max(0, balanceRemaining);
+        if (sourceKey) {
+          allocatedBySourceId[sourceKey] = alreadyAllocatedForSource + hours;
+        }
+        runningBalance = Math.max(0, runningBalance - hours);
       }
     });
 
     return breakdownMap;
-  }, [entries, effectiveOffsetBalance, schedule, dayOff, primaryDateFrom]);
+  }, [entries, effectiveOffsetBalance, approvedOffsetCreditByKey, schedule, dayOff, primaryDateFrom]);
 
   function valueForEntryPicker(index: number, kind: 'date_from' | 'date_to' | 'time_from' | 'time_to') {
     const entry = entries[index];
@@ -1874,6 +2121,7 @@ export function ApplyEsarfScreen({
     if (!payrollClassOptions.includes(payrollClass)) errors.payrollClass = 'Payroll class is required.';
 
     let runningOffsetBalance = effectiveOffsetBalance;
+    const allocatedBySourceId: Record<string, number> = {};
 
     entries.forEach((entry, i) => {
       const num = i + 1;
@@ -1920,9 +2168,25 @@ export function ApplyEsarfScreen({
       if (!entry.timeTo) errors[`entry_${i}_timeTo`] = `Request #${num}: Time To is required.`;
       const hours = getEntryTotalHours(entry);
       if (transKeys.includes('use_offset')) {
-        const priorBalance = runningOffsetBalance;
-        if (effectiveOffsetBalance <= 0) {
+        const sourceKey = getEntryOffsetSourceKey(entry);
+        if (!sourceKey) {
+          errors[`entry_${i}_offsetSource`] = `Request #${num}: Please select an approved offset request as your basis.`;
+        }
+        const sourceCredit = sourceKey
+          ? approvedOffsetCreditByKey.get(sourceKey)
+          : undefined;
+        const alreadyAllocated = sourceKey
+          ? (allocatedBySourceId[sourceKey] || 0)
+          : 0;
+        const sourceRemaining = sourceCredit
+          ? Math.max(0, Number(((sourceCredit.remainingAmount ?? sourceCredit.amount) - alreadyAllocated).toFixed(2)))
+          : runningOffsetBalance;
+        const priorBalance = sourceKey && sourceCredit ? sourceRemaining : runningOffsetBalance;
+
+        if (effectiveOffsetBalance <= 0 && approvedOffsetCredits.length === 0) {
           errors[`entry_${i}_offsetBalance`] = `Request #${num}: You have no available offset balance (0.00 hrs).`;
+        } else if (sourceKey && sourceCredit && sourceRemaining <= 0) {
+          errors[`entry_${i}_offsetBalance`] = `Request #${num}: Selected offset credit has no remaining balance left.`;
         } else if (priorBalance <= 0) {
           errors[`entry_${i}_offsetBalance`] = `Request #${num}: No available offset balance remaining for this entry (already allocated to previous entries).`;
         } else if (entry.timeFrom && entry.timeTo) {
@@ -1930,10 +2194,15 @@ export function ApplyEsarfScreen({
           if (warning) {
             errors[`entry_${i}_offsetHours`] = `Request #${num}: ${warning}`;
           } else if (hours > priorBalance) {
-            errors[`entry_${i}_offsetBalance`] = `Request #${num}: Selected duration (${hours.toFixed(2)} hrs) exceeds available offset balance (${priorBalance.toFixed(2)} hrs).`;
+            errors[`entry_${i}_offsetBalance`] = sourceKey && sourceCredit
+              ? `Request #${num}: Selected duration (${hours.toFixed(2)} hrs) exceeds remaining credit on the selected offset (${priorBalance.toFixed(2)} hrs).`
+              : `Request #${num}: Selected duration (${hours.toFixed(2)} hrs) exceeds available offset balance (${priorBalance.toFixed(2)} hrs).`;
           }
         }
-        runningOffsetBalance = Math.max(0, priorBalance - hours);
+        if (sourceKey) {
+          allocatedBySourceId[sourceKey] = alreadyAllocated + hours;
+        }
+        runningOffsetBalance = Math.max(0, runningOffsetBalance - hours);
       }
       if (transKeys.includes('offset')) {
         if (entry.timeFrom && entry.timeTo && hours < MIN_OFFSETABLE_HOURS) {
@@ -2124,6 +2393,10 @@ export function ApplyEsarfScreen({
             .replace(/\[ProofSource:\s*[^\]]+\]\s*/gi, '')
             .replace(/\[Store:\s*[^\]]+\]\s*/gi, '')
             .replace(/\[Event:\s*[^\]]+\]\s*/gi, '')
+            .replace(/\[OffsetSourceId:\s*[^\]]+\]\s*/gi, '')
+            .replace(/\[OffsetSourceTxId:\s*[^\]]+\]\s*/gi, '')
+            .replace(/\[OffsetSource:\s*[^\]]+\]\s*/gi, '')
+            .replace(/\[OffsetSourceReason:\s*[^\]]+\]\s*/gi, '')
             .replace(/\[Break:\s*[^\]]+\]\s*/gi, '')
             .replace(/\[Pre-?Approved(?::\s*[^\]]+)?\]\s*/gi, '')
             .trim();
@@ -2133,6 +2406,15 @@ export function ApplyEsarfScreen({
             cleaned = cleaned.replace(repeated, `Event: ${eventName.trim()}`).trim();
           }
           return cleaned;
+        };
+
+        const getOffsetSourceTags = (entry: EsarfEntry) => {
+          const reqId = entry.offsetSourceRequestId?.trim();
+          const txId = entry.offsetSourceTransactionId?.trim();
+          if (!reqId && !txId) return '';
+          const label = entry.offsetSourceLabel?.replace(/[\[\]]/g, '').trim();
+          const sourceReason = entry.offsetSourceReason?.replace(/[\[\]]/g, '').replace(/\s+/g, ' ').trim();
+          return `${reqId ? ` [OffsetSourceId: ${reqId}]` : ''}${txId ? ` [OffsetSourceTxId: ${txId}]` : ''}${label ? ` [OffsetSource: ${label}]` : ''}${sourceReason ? ` [OffsetSourceReason: ${sourceReason}]` : ''}`;
         };
 
         const getEventTag = (reasonText: string, eventName?: string) => {
@@ -2158,7 +2440,8 @@ export function ApplyEsarfScreen({
             ? ` [Break: ${formatTimeDisplay(fEntry.breakFrom)} - ${formatTimeDisplay(fEntry.breakTo)}]`
             : '';
           const proofTag = formatProofTags(getEntryProofs(fEntry));
-          combinedReason = `${cleanReason}${eventTag}${breakTag}${actualTag}${proofTag}`.trim();
+          const offsetSourceTag = keys.includes('use_offset') ? getOffsetSourceTags(fEntry) : '';
+          combinedReason = `${cleanReason}${eventTag}${offsetSourceTag}${breakTag}${actualTag}${proofTag}`.trim();
         } else {
           combinedReason = groupEntries
             .map((e, idx) => {
@@ -2174,6 +2457,7 @@ export function ApplyEsarfScreen({
               const creditedHrs = isOffset ? calculateCreditedOffsetHours(hrs) : hrs;
               const cleanReason = cleanReasonText(e.reason, e.eventName);
               const eventTag = getEventTag(cleanReason, e.eventName);
+              const offsetSourceTag = keys.includes('use_offset') ? getOffsetSourceTags(e) : '';
               const breakTag = isOtOrOffset && e.breakFrom && e.breakTo
                 ? ` [Break: ${formatTimeDisplay(e.breakFrom)} - ${formatTimeDisplay(e.breakTo)}]`
                 : '';
@@ -2181,7 +2465,7 @@ export function ApplyEsarfScreen({
               const actualTag = isOffset && hrs >= MIN_OFFSETABLE_HOURS ? ` [Actual: ${hrs.toFixed(2)} hrs]` : '';
               const isFioOrOb = isFioOrObOnly(e.transaction);
               const hrsDisplay = isFioOrOb ? '' : ` (${creditedHrs.toFixed(2)} hrs)`;
-              return `[Entry ${idx + 1}] (${transLabel}) ${dateStr} ${timeFromStr}-${timeToStr}${hrsDisplay}: ${cleanReason}${eventTag}${breakTag}${actualTag}${proofTag}`;
+              return `[Entry ${idx + 1}] (${transLabel}) ${dateStr} ${timeFromStr}-${timeToStr}${hrsDisplay}: ${cleanReason}${eventTag}${offsetSourceTag}${breakTag}${actualTag}${proofTag}`;
             })
             .join('\n');
         }
@@ -2531,6 +2815,9 @@ export function ApplyEsarfScreen({
               .replace(/\[ProofSource:\s*[^\]]+\]\s*/gi, '')
               .replace(/\[Store:\s*[^\]]+\]\s*/gi, '')
               .replace(/\[Event:\s*[^\]]+\]\s*/gi, '')
+              .replace(/\[OffsetSourceId:\s*[^\]]+\]\s*/gi, '')
+              .replace(/\[OffsetSource:\s*[^\]]+\]\s*/gi, '')
+              .replace(/\[OffsetSourceReason:\s*[^\]]+\]\s*/gi, '')
               .replace(/\[Break:\s*[^\]]+\]\s*/gi, '')
               .replace(/\[Pre-?Approved(?::\s*[^\]]+)?\]\s*/gi, '')
               .trim();
@@ -2540,6 +2827,14 @@ export function ApplyEsarfScreen({
               cleaned = cleaned.replace(repeated, `Event: ${eventName.trim()}`).trim();
             }
             return cleaned;
+          };
+
+          const getOffsetSourceTags = (entry: EsarfEntry) => {
+            const id = entry.offsetSourceRequestId?.trim();
+            if (!id) return '';
+            const label = entry.offsetSourceLabel?.replace(/[\[\]]/g, '').trim();
+            const sourceReason = entry.offsetSourceReason?.replace(/[\[\]]/g, '').replace(/\s+/g, ' ').trim();
+            return ` [OffsetSourceId: ${id}]${label ? ` [OffsetSource: ${label}]` : ''}${sourceReason ? ` [OffsetSourceReason: ${sourceReason}]` : ''}`;
           };
 
           const getEventTag = (reasonText: string, eventName?: string) => {
@@ -2589,7 +2884,8 @@ export function ApplyEsarfScreen({
               ? ` [Break: ${formatTimeDisplay(firstEntry.breakFrom)} - ${formatTimeDisplay(firstEntry.breakTo)}]`
               : '';
             const proofTag = formatProofTags(getEntryProofs(firstEntry));
-            combinedReason = `${cleanReason}${eventTag}${breakTag}${actualTag}${proofTag}`.trim();
+            const offsetSourceTag = keys.includes('use_offset') ? getOffsetSourceTags(firstEntry) : '';
+            combinedReason = `${cleanReason}${eventTag}${offsetSourceTag}${breakTag}${actualTag}${proofTag}`.trim();
           } else {
             combinedReason = entries
               .map((e, idx) => {
@@ -2605,6 +2901,7 @@ export function ApplyEsarfScreen({
                 const creditedHrs = isOffset ? calculateCreditedOffsetHours(hrs) : hrs;
                 const cleanReason = cleanReasonText(e.reason, e.eventName);
                 const eventTag = getEventTag(cleanReason, e.eventName);
+                const offsetSourceTag = keys.includes('use_offset') ? getOffsetSourceTags(e) : '';
                 const breakTag = isOtOrOffset && e.breakFrom && e.breakTo
                   ? ` [Break: ${formatTimeDisplay(e.breakFrom)} - ${formatTimeDisplay(e.breakTo)}]`
                   : '';
@@ -2612,7 +2909,7 @@ export function ApplyEsarfScreen({
                 const actualTag = isOffset && hrs >= MIN_OFFSETABLE_HOURS ? ` [Actual: ${hrs.toFixed(2)} hrs]` : '';
                 const isFioOrOb = isFioOrObOnly(e.transaction);
                 const hrsDisplay = isFioOrOb ? '' : ` (${creditedHrs.toFixed(2)} hrs)`;
-                return `[Entry ${idx + 1}] (${transLabel}) ${dateStr} ${timeFromStr}-${timeToStr}${hrsDisplay}: ${cleanReason}${eventTag}${breakTag}${actualTag}${proofTag}`;
+                return `[Entry ${idx + 1}] (${transLabel}) ${dateStr} ${timeFromStr}-${timeToStr}${hrsDisplay}: ${cleanReason}${eventTag}${offsetSourceTag}${breakTag}${actualTag}${proofTag}`;
               })
               .join('\n');
           }
@@ -2670,6 +2967,7 @@ export function ApplyEsarfScreen({
             await deleteEsarfDraft(draftUserKey, savedDraftId).catch(() => { });
           }
           invalidateRequestsCache();
+          invalidateBalanceHistoryCache();
           const reqCacheKey = await getMyRequestsCacheKey();
           await removeCacheItem(reqCacheKey).catch(() => { });
           await removeCacheItem('my_requests_v1').catch(() => { });
@@ -2775,6 +3073,10 @@ export function ApplyEsarfScreen({
             .replace(/\[ProofSource:\s*[^\]]+\]\s*/gi, '')
             .replace(/\[Store:\s*[^\]]+\]\s*/gi, '')
             .replace(/\[Event:\s*[^\]]+\]\s*/gi, '')
+            .replace(/\[OffsetSourceId:\s*[^\]]+\]\s*/gi, '')
+            .replace(/\[OffsetSourceTxId:\s*[^\]]+\]\s*/gi, '')
+            .replace(/\[OffsetSource:\s*[^\]]+\]\s*/gi, '')
+            .replace(/\[OffsetSourceReason:\s*[^\]]+\]\s*/gi, '')
             .replace(/\[Break:\s*[^\]]+\]\s*/gi, '')
             .replace(/\[Pre-?Approved(?::\s*[^\]]+)?\]\s*/gi, '')
             .trim();
@@ -2784,6 +3086,15 @@ export function ApplyEsarfScreen({
             cleaned = cleaned.replace(repeated, `Event: ${eventName.trim()}`).trim();
           }
           return cleaned;
+        };
+
+        const getOffsetSourceTags = (entry: EsarfEntry) => {
+          const reqId = entry.offsetSourceRequestId?.trim();
+          const txId = entry.offsetSourceTransactionId?.trim();
+          if (!reqId && !txId) return '';
+          const label = entry.offsetSourceLabel?.replace(/[\[\]]/g, '').trim();
+          const sourceReason = entry.offsetSourceReason?.replace(/[\[\]]/g, '').replace(/\s+/g, ' ').trim();
+          return `${reqId ? ` [OffsetSourceId: ${reqId}]` : ''}${txId ? ` [OffsetSourceTxId: ${txId}]` : ''}${label ? ` [OffsetSource: ${label}]` : ''}${sourceReason ? ` [OffsetSourceReason: ${sourceReason}]` : ''}`;
         };
 
         const getEventTag = (reasonText: string, eventName?: string) => {
@@ -2833,7 +3144,8 @@ export function ApplyEsarfScreen({
             ? ` [Break: ${formatTimeDisplay(firstEntry.breakFrom)} - ${formatTimeDisplay(firstEntry.breakTo)}]`
             : '';
           const proofTag = formatProofTags(getEntryProofs(firstEntry));
-          combinedReason = `${cleanReason}${eventTag}${breakTag}${actualTag}${proofTag}`.trim();
+          const offsetSourceTag = keys.includes('use_offset') ? getOffsetSourceTags(firstEntry) : '';
+          combinedReason = `${cleanReason}${eventTag}${offsetSourceTag}${breakTag}${actualTag}${proofTag}`.trim();
         } else {
           combinedReason = groupEntries
             .map((e, idx) => {
@@ -2849,6 +3161,7 @@ export function ApplyEsarfScreen({
               const creditedHrs = isOffset ? calculateCreditedOffsetHours(hrs) : hrs;
               const cleanReason = cleanReasonText(e.reason, e.eventName);
               const eventTag = getEventTag(cleanReason, e.eventName);
+              const offsetSourceTag = keys.includes('use_offset') ? getOffsetSourceTags(e) : '';
               const breakTag = isOtOrOffset && e.breakFrom && e.breakTo
                 ? ` [Break: ${formatTimeDisplay(e.breakFrom)} - ${formatTimeDisplay(e.breakTo)}]`
                 : '';
@@ -2856,7 +3169,7 @@ export function ApplyEsarfScreen({
               const actualTag = isOffset && hrs >= MIN_OFFSETABLE_HOURS ? ` [Actual: ${hrs.toFixed(2)} hrs]` : '';
               const isFioOrOb = isFioOrObOnly(e.transaction);
               const hrsDisplay = isFioOrOb ? '' : ` (${creditedHrs.toFixed(2)} hrs)`;
-              return `[Entry ${idx + 1}] (${transLabel}) ${dateStr} ${timeFromStr}-${timeToStr}${hrsDisplay}: ${cleanReason}${eventTag}${breakTag}${actualTag}${proofTag}`;
+              return `[Entry ${idx + 1}] (${transLabel}) ${dateStr} ${timeFromStr}-${timeToStr}${hrsDisplay}: ${cleanReason}${eventTag}${offsetSourceTag}${breakTag}${actualTag}${proofTag}`;
             })
             .join('\n');
         }
@@ -2908,6 +3221,8 @@ export function ApplyEsarfScreen({
               p_is_pre_approved: isPreApprovedMode,
               p_break_from: firstEntryHasOtOrOffset ? groupEntries[0]?.breakFrom || null : null,
               p_break_to: firstEntryHasOtOrOffset ? groupEntries[0]?.breakTo || null : null,
+              p_source_offset_request_id: isUseOffset ? (groupEntries[0]?.offsetSourceRequestId || null) : null,
+              p_source_offset_transaction_id: isUseOffset ? (groupEntries[0]?.offsetSourceTransactionId || null) : null,
             };
 
             res = await withTimeout<{ data: any; error: any }>(
@@ -3011,6 +3326,7 @@ export function ApplyEsarfScreen({
         await deleteEsarfDraft(draftUserKey, savedDraftId).catch(() => { });
       }
       invalidateRequestsCache();
+      invalidateBalanceHistoryCache();
       const reqCacheKey = await getMyRequestsCacheKey();
       await removeCacheItem(reqCacheKey).catch(() => { });
       await removeCacheItem('my_requests_v1').catch(() => { });
@@ -3488,56 +3804,124 @@ export function ApplyEsarfScreen({
                     ) : null}
                   </View>
 
-                  {/* Event or Activity Linker (Apply ESARF only) */}
+                  {/* Event or Activity Linker OR Approved Offset Request Selector (Apply ESARF only) */}
                   {!isPreApprovedMode ? (
-                    <View style={styles.eventRowWrap}>
-                      {entry.eventName ? (
-                        <View style={styles.selectedEventCard}>
-                          <View style={styles.selectedEventIconWrap}>
-                            <Sparkles size={16} color="#d97706" strokeWidth={2.4} />
+                    isUseOffset ? (
+                      <View style={styles.eventRowWrap}>
+                        {getEntryOffsetSourceKey(entry) && entry.offsetSourceLabel ? (
+                          <View style={styles.selectedOffsetCard}>
+                            <View style={styles.selectedOffsetIconWrap}>
+                              <CheckCircle2 size={16} color="#047857" strokeWidth={2.4} />
+                            </View>
+                            <View style={styles.selectedEventDetails}>
+                              <Text style={styles.selectedOffsetTag}>SELECTED APPROVED OFFSET REQUEST</Text>
+                              <Text style={styles.selectedEventTitle} numberOfLines={1}>
+                                {entry.offsetSourceLabel}
+                              </Text>
+                              {entry.offsetSourceReason ? (
+                                <Text style={styles.selectedOffsetSub} numberOfLines={2}>
+                                  Reason: “{entry.offsetSourceReason}”
+                                </Text>
+                              ) : null}
+                              <Text style={styles.selectedOffsetSub}>
+                                {(() => {
+                                  const src = approvedOffsetCreditByKey.get(getEntryOffsetSourceKey(entry));
+                                  const avail = offsetInfo?.priorBalance ?? src?.remainingAmount ?? src?.amount ?? 0;
+                                  return `${avail.toFixed(1)}h available on this request • Tap X to change`;
+                                })()}
+                              </Text>
+                            </View>
+                            <Pressable
+                              style={styles.selectedOffsetClearBtn}
+                              onPress={() => handleClearOffsetRequest(actualIndex)}
+                              hitSlop={8}
+                            >
+                              <X size={16} color="#047857" strokeWidth={2.4} />
+                            </Pressable>
                           </View>
-                          <View style={styles.selectedEventDetails}>
-                            <Text style={styles.selectedEventTag}>LINKED EVENT / ACTIVITY</Text>
-                            <Text style={styles.selectedEventTitle} numberOfLines={1}>
-                              {entry.eventName}
-                            </Text>
-                            <Text style={styles.selectedEventSub}>
-                              Auto-populated date & time • Still editable
-                            </Text>
-                          </View>
+                        ) : (
                           <Pressable
-                            style={styles.selectedEventClearBtn}
-                            onPress={() => handleClearEvent(actualIndex)}
-                            hitSlop={8}
-                          >
-                            <X size={16} color="#64748b" strokeWidth={2.4} />
-                          </Pressable>
-                        </View>
-                      ) : (
-                        <Pressable
-                          style={styles.selectEventTriggerBtn}
-                          onPress={() => {
-                            setEventSearchQuery('');
-                            setActiveEventModalIndex(actualIndex);
-                            if (availableEvents.length === 0) {
-                              loadCachedEventsActivities()
-                                .then((cached) => {
-                                  if (cached.length > 0) setAvailableEvents(cached);
+                            style={[
+                              styles.selectEventTriggerBtn,
+                              validationErrors[`entry_${actualIndex}_offsetSource`] ? styles.inputError : null,
+                            ]}
+                            onPress={() => {
+                              setOffsetSearchQuery('');
+                              setActiveOffsetModalIndex(actualIndex);
+                              setLoadingOffsetRequests(true);
+                              fetchOffsetHistory(undefined, employeeId || undefined, true)
+                                .then((items) => {
+                                  if (items) setAvailableOffsetRequests(items);
                                 })
-                                .catch(() => { });
-                            }
-                          }}
-                        >
-                          <View style={styles.selectEventTriggerLeft}>
-                            <CalendarDays size={16} color={colors.primary} strokeWidth={2.2} />
-                            <Text style={styles.selectEventTriggerText}>
-                              Select Event or Activity <Text style={styles.selectEventTriggerOptional}>(Optional)</Text>
-                            </Text>
+                                .catch(() => { })
+                                .finally(() => setLoadingOffsetRequests(false));
+                            }}
+                          >
+                            <View style={styles.selectEventTriggerLeft}>
+                              <Clock3 size={16} color="#047857" strokeWidth={2.2} />
+                              <Text style={[styles.selectEventTriggerText, styles.selectOffsetTriggerText]}>
+                                Select Approved Offset Request <Text style={styles.offsetRequiredTag}>(Required)</Text>
+                              </Text>
+                            </View>
+                            <ChevronDown size={15} color="#94a3b8" strokeWidth={2.2} />
+                          </Pressable>
+                        )}
+                        {validationErrors[`entry_${actualIndex}_offsetSource`] ? (
+                          <Text style={styles.fieldError}>
+                            {validationErrors[`entry_${actualIndex}_offsetSource`]}
+                          </Text>
+                        ) : null}
+                      </View>
+                    ) : (
+                      <View style={styles.eventRowWrap}>
+                        {entry.eventName ? (
+                          <View style={styles.selectedEventCard}>
+                            <View style={styles.selectedEventIconWrap}>
+                              <Sparkles size={16} color="#d97706" strokeWidth={2.4} />
+                            </View>
+                            <View style={styles.selectedEventDetails}>
+                              <Text style={styles.selectedEventTag}>LINKED EVENT / ACTIVITY</Text>
+                              <Text style={styles.selectedEventTitle} numberOfLines={1}>
+                                {entry.eventName}
+                              </Text>
+                              <Text style={styles.selectedEventSub}>
+                                Auto-populated date & time • Still editable
+                              </Text>
+                            </View>
+                            <Pressable
+                              style={styles.selectedEventClearBtn}
+                              onPress={() => handleClearEvent(actualIndex)}
+                              hitSlop={8}
+                            >
+                              <X size={16} color="#64748b" strokeWidth={2.4} />
+                            </Pressable>
                           </View>
-                          <ChevronDown size={15} color="#94a3b8" strokeWidth={2.2} />
-                        </Pressable>
-                      )}
-                    </View>
+                        ) : (
+                          <Pressable
+                            style={styles.selectEventTriggerBtn}
+                            onPress={() => {
+                              setEventSearchQuery('');
+                              setActiveEventModalIndex(actualIndex);
+                              if (availableEvents.length === 0) {
+                                loadCachedEventsActivities()
+                                  .then((cached) => {
+                                    if (cached.length > 0) setAvailableEvents(cached);
+                                  })
+                                  .catch(() => { });
+                              }
+                            }}
+                          >
+                            <View style={styles.selectEventTriggerLeft}>
+                              <CalendarDays size={16} color={colors.primary} strokeWidth={2.2} />
+                              <Text style={styles.selectEventTriggerText}>
+                                Select Event or Activity <Text style={styles.selectEventTriggerOptional}>(Optional)</Text>
+                              </Text>
+                            </View>
+                            <ChevronDown size={15} color="#94a3b8" strokeWidth={2.2} />
+                          </Pressable>
+                        )}
+                      </View>
+                    )
                   ) : null}
 
                   {/* Row 1: Transaction Type & Date From-To */}
@@ -3769,7 +4153,14 @@ export function ApplyEsarfScreen({
                   {/* Inline Offset Feedback: Use Offset, Offset Earn Warning (<4 hrs), Offset Encouragement (>=4 hrs) */}
                   {isUseOffset ? (
                     <View style={styles.offsetFeedbackWrap}>
-                      {(offsetBalance ?? 0) <= 0 ? (
+                      {!getEntryOffsetSourceKey(entry) ? (
+                        <View style={styles.offsetInfoBadge}>
+                          <Info size={13} color="#0369a1" strokeWidth={2.4} />
+                          <Text style={styles.offsetInfoBadgeText}>
+                            Select an approved offset request above so approvers can see your offset credit basis.
+                          </Text>
+                        </View>
+                      ) : (offsetBalance ?? 0) <= 0 && approvedOffsetCredits.length === 0 ? (
                         <View style={styles.offsetWarningBadge}>
                           <AlertTriangle size={13} color="#ef4444" strokeWidth={2.4} />
                           <Text style={styles.offsetWarningBadgeText}>
@@ -3780,7 +4171,7 @@ export function ApplyEsarfScreen({
                         <View style={styles.offsetWarningBadge}>
                           <AlertTriangle size={13} color="#ef4444" strokeWidth={2.4} />
                           <Text style={styles.offsetWarningBadgeText}>
-                            No offset balance remaining for this entry (already allocated to previous entries).
+                            No remaining credit on the selected offset request (already used or allocated).
                           </Text>
                         </View>
                       ) : entry.timeFrom && entry.timeTo && hours < 4 ? (
@@ -3817,14 +4208,14 @@ export function ApplyEsarfScreen({
                         <View style={styles.offsetWarningBadge}>
                           <AlertTriangle size={13} color="#ef4444" strokeWidth={2.4} />
                           <Text style={styles.offsetWarningBadgeText}>
-                            Selected duration ({hours.toFixed(2)} hrs) exceeds available offset balance by {(hours - (offsetInfo?.priorBalance ?? 0)).toFixed(2)} hrs ({(offsetInfo?.priorBalance ?? 0).toFixed(2)} hrs available).
+                            Selected duration ({hours.toFixed(2)} hrs) exceeds remaining credit on selected offset request by {(hours - (offsetInfo?.priorBalance ?? 0)).toFixed(2)} hrs ({(offsetInfo?.priorBalance ?? 0).toFixed(2)} hrs remaining).
                           </Text>
                         </View>
                       ) : entry.timeFrom && entry.timeTo && isValidUseOffsetHours(hours) ? (
                         <View style={styles.offsetSuccessBadge}>
                           <Check size={13} color="#16a34a" strokeWidth={2.4} />
                           <Text style={styles.offsetSuccessBadgeText}>
-                            Using {hours.toFixed(2)} hrs ({hours === 4 ? 'Half Day' : 'Whole Day'}) • {(offsetInfo?.balanceRemaining ?? 0).toFixed(2)} hrs balance remaining (deducted upon submission)
+                            Using {hours.toFixed(2)} hrs ({hours === 4 ? 'Half Day' : 'Whole Day'}) • {(offsetInfo?.balanceRemaining ?? 0).toFixed(2)} hrs remaining on this request
                           </Text>
                         </View>
                       ) : null}
@@ -5162,6 +5553,7 @@ export function ApplyEsarfScreen({
                               transaction: newTransStr,
                               ...(!proofAllowed ? { proof: null } : {}),
                               ...(isNowUseOffset && activeEntry?.dateFrom ? { dateTo: activeEntry.dateFrom } : {}),
+                              ...(isNowUseOffset ? { eventId: undefined, eventName: undefined } : { offsetSourceRequestId: undefined, offsetSourceTransactionId: undefined, offsetSourceLabel: undefined, offsetSourceReason: undefined }),
                               ...(!hasNowOtOrOffset ? { breakFrom: '', breakTo: '', showBreakTime: false } : {}),
                             });
                             setValidationErrors((current) => ({
@@ -5174,6 +5566,7 @@ export function ApplyEsarfScreen({
                                 : undefined,
                               [`entry_${activeTransactionSelectIndex}_offsetHours`]: undefined,
                               [`entry_${activeTransactionSelectIndex}_offsetBalance`]: undefined,
+                              [`entry_${activeTransactionSelectIndex}_offsetSource`]: undefined,
                               [`entry_${activeTransactionSelectIndex}_dateTo`]: undefined,
                               ...(!proofRequired
                                 ? { [`entry_${activeTransactionSelectIndex}_proof`]: undefined }
@@ -5593,6 +5986,309 @@ export function ApplyEsarfScreen({
               </Modal>
             ) : null
           }
+
+          {/* Approved Offset Request Selection Modal (for Use Offset Balance) */}
+          {!isPreApprovedMode ? (
+            <Modal
+              visible={activeOffsetModalIndex !== null}
+              transparent
+              animationType="slide"
+              onRequestClose={() => setActiveOffsetModalIndex(null)}
+            >
+              <View style={styles.eventModalOverlay}>
+                <Pressable
+                  style={styles.eventModalBackdrop}
+                  onPress={() => setActiveOffsetModalIndex(null)}
+                />
+                <View
+                  style={[
+                    styles.eventModalSheet,
+                    { paddingBottom: Math.max(getSafeBottomInset(insets.bottom, 0), 16) },
+                  ]}
+                >
+                  <View style={styles.eventModalHandle} />
+                  <View style={styles.eventModalHeader}>
+                    <View style={{ flex: 1 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                        <Text style={styles.eventModalTitle}>Select Approved Offset Request</Text>
+                        {!network.isOnline && (
+                          <View style={styles.eventOfflineBadge}>
+                            <Text style={styles.eventOfflineBadgeText}>OFFLINE</Text>
+                          </View>
+                        )}
+                      </View>
+                      <Text style={styles.eventModalSubtitle}>
+                        Choose an approved offset request as your basis for Use Offset Balance.
+                      </Text>
+                    </View>
+                    <Pressable
+                      style={styles.eventModalClose}
+                      onPress={() => setActiveOffsetModalIndex(null)}
+                      hitSlop={8}
+                    >
+                      <X size={20} color="#64748b" strokeWidth={2.4} />
+                    </Pressable>
+                  </View>
+
+                  <View style={styles.eventSearchBox}>
+                    <Search size={16} color="#94a3b8" strokeWidth={2.2} />
+                    <TextInput
+                      style={styles.eventSearchInput}
+                      placeholder="Search by reason, date, or type..."
+                      placeholderTextColor="#94a3b8"
+                      value={offsetSearchQuery}
+                      onChangeText={setOffsetSearchQuery}
+                    />
+                    {offsetSearchQuery ? (
+                      <Pressable onPress={() => setOffsetSearchQuery('')} hitSlop={6}>
+                        <X size={15} color="#94a3b8" />
+                      </Pressable>
+                    ) : null}
+                  </View>
+
+                  <ScrollView
+                    style={styles.eventListScroll}
+                    showsVerticalScrollIndicator={false}
+                    keyboardShouldPersistTaps="handled"
+                  >
+                    {loadingOffsetRequests && approvedOffsetCredits.length === 0 ? (
+                      <View style={styles.eventEmptyState}>
+                        <ActivityIndicator size="small" color="#047857" />
+                        <Text style={styles.eventEmptySub}>Loading approved offset requests...</Text>
+                      </View>
+                    ) : (() => {
+                      const query = offsetSearchQuery.trim().toLowerCase();
+                      const filtered = approvedOffsetCredits.filter((item) => {
+                        if (!query) return true;
+                        return (
+                          (item.title || '').toLowerCase().includes(query) ||
+                          (item.subtitle || '').toLowerCase().includes(query) ||
+                          (item.reason || '').toLowerCase().includes(query) ||
+                          (item.dateFrom || '').toLowerCase().includes(query) ||
+                          (item.date || '').toLowerCase().includes(query)
+                        );
+                      });
+
+                      if (filtered.length === 0) {
+                        return (
+                          <View style={styles.eventEmptyState}>
+                            <Clock3 size={36} color="#cbd5e1" strokeWidth={1.8} />
+                            <Text style={styles.eventEmptyTitle}>
+                              {approvedOffsetCredits.length === 0
+                                ? 'No Available Approved Offset Requests'
+                                : 'No matching offset requests found'}
+                            </Text>
+                            <Text style={styles.eventEmptySub}>
+                              {approvedOffsetCredits.length === 0
+                                ? 'Only approved offset requests with remaining unused hours appear here.'
+                                : 'Try searching with different keywords.'}
+                            </Text>
+                          </View>
+                        );
+                      }
+
+                      const currentEntry = activeOffsetModalIndex !== null ? entries[activeOffsetModalIndex] : undefined;
+
+                      return filtered.map((item) => {
+                        const itemKey = getOffsetItemKey(item);
+                        const allocatedElsewhere = entries.reduce((sum, e, idx) => {
+                          if (idx === activeOffsetModalIndex) return sum;
+                          if (!parseEntryTransactions(e.transaction).includes('use_offset')) return sum;
+                          if (getEntryOffsetSourceKey(e) !== itemKey) return sum;
+                          return sum + getEntryTotalHours(e);
+                        }, 0);
+                        const baseRemaining = item.remainingAmount ?? item.amount;
+                        const effectiveRemaining = Math.max(0, Number((baseRemaining - allocatedElsewhere).toFixed(2)));
+                        const isSelectable = effectiveRemaining > 0;
+                        const isSelected = getEntryOffsetSourceKey(currentEntry) === itemKey;
+
+                        const remainingRatio = item.amount > 0
+                          ? Math.min(1, Math.max(0, effectiveRemaining / item.amount))
+                          : 0;
+                        const remainingColor = remainingRatio <= 0
+                          ? '#ef4444'
+                          : remainingRatio < 1
+                            ? '#eab308'
+                            : '#22c55e';
+                        const expiryColor = !item.remainingDays || item.remainingDays <= 7
+                          ? '#dc2626'
+                          : item.remainingDays <= 30
+                            ? '#d97706'
+                            : '#15803d';
+                        const expiryTint = !item.remainingDays || item.remainingDays <= 7
+                          ? '#fef2f2'
+                          : item.remainingDays <= 30
+                            ? '#fffbeb'
+                            : '#f0fdf4';
+
+                        const formattedDate = (() => {
+                          try {
+                            const d = new Date(item.date);
+                            if (Number.isNaN(d.getTime())) return item.date;
+                            return new Intl.DateTimeFormat('en-US', {
+                              month: 'short',
+                              day: 'numeric',
+                              year: 'numeric',
+                              hour: 'numeric',
+                              minute: '2-digit',
+                            }).format(d);
+                          } catch {
+                            return item.date;
+                          }
+                        })();
+
+                        const formattedExpiryDate = (() => {
+                          if (!item.expiresAt) return '';
+                          const d = new Date(item.expiresAt);
+                          if (Number.isNaN(d.getTime())) return '';
+                          return new Intl.DateTimeFormat('en-US', {
+                            month: 'short',
+                            day: 'numeric',
+                            year: 'numeric',
+                          }).format(d);
+                        })();
+
+                        const cleanNote = (item.reason || '')
+                          .replace(/\[Actual:\s*[\d.]+\s*hrs?\]\s*/gi, '')
+                          .replace(/\[Proof:\s*[^\]]+\]\s*/gi, '')
+                          .replace(/\[ProofTime:\s*[^\]]+\]\s*/gi, '')
+                          .replace(/\[ProofLoc:\s*[^\]]+\]\s*/gi, '')
+                          .replace(/\[ProofId:\s*[^\]]+\]\s*/gi, '')
+                          .replace(/\[ProofSource:\s*[^\]]+\]\s*/gi, '')
+                          .replace(/\[Store:\s*[^\]]+\]\s*/gi, '')
+                          .replace(/\[Event:\s*[^\]]+\]\s*/gi, '')
+                          .replace(/\[Break:\s*[^\]]+\]\s*/gi, '')
+                          .replace(/\[Pre-?Approved(?::\s*[^\]]+)?\]\s*/gi, '')
+                          .trim();
+                        const isReasonExpanded = expandedOffsetReasonIds.has(item.id);
+                        const isLongReason = cleanNote.length > 90;
+
+                        const statusLower = (item.status || 'approved').toLowerCase().trim();
+                        const statusLabel = statusLower.toUpperCase();
+
+                        return (
+                          <Pressable
+                            key={item.id}
+                            style={({ pressed }) => [
+                              styles.offsetTxCard,
+                              isSelected ? styles.offsetTxCardSelected : null,
+                              !isSelectable ? styles.eventCardItemDisabled : null,
+                              pressed && isSelectable ? styles.eventCardItemPressed : null,
+                            ]}
+                            onPress={() => {
+                              if (!isSelectable) {
+                                onToast?.({
+                                  tone: 'warning',
+                                  title: 'No Remaining Hours',
+                                  message: 'All remaining hours on this approved offset request are already allocated to another entry.',
+                                });
+                                return;
+                              }
+                              if (activeOffsetModalIndex !== null) {
+                                handleSelectOffsetRequest(activeOffsetModalIndex, item);
+                              }
+                            }}
+                          >
+                            {/* Top Row: Icon + Title + Amount */}
+                            <View style={styles.offsetTxTopRow}>
+                              <View style={styles.offsetTxLeftGroup}>
+                                <View style={styles.offsetTxIconBadge}>
+                                  <Plus size={14} color="#16a34a" strokeWidth={2.5} />
+                                </View>
+                                <View style={{ flex: 1 }}>
+                                  <Text style={styles.offsetTxTitle} numberOfLines={1}>
+                                    {item.title || 'Offset Earned'}
+                                  </Text>
+                                  <Text style={styles.offsetTxSubtitle} numberOfLines={1}>
+                                    {item.subtitle || 'ESARF Offset Credit'}
+                                  </Text>
+                                </View>
+                              </View>
+                              <View style={{ alignItems: 'flex-end', marginLeft: 8 }}>
+                                <Text style={styles.offsetTxAmount}>
+                                  +{item.amount.toFixed(1)}h
+                                </Text>
+                              </View>
+                            </View>
+
+                            {/* Reason Box */}
+                            {cleanNote ? (
+                              <View style={styles.offsetReasonBox}>
+                                <Text
+                                  style={styles.offsetReasonText}
+                                  numberOfLines={isLongReason && !isReasonExpanded ? 2 : undefined}
+                                >
+                                  “{cleanNote}”
+                                </Text>
+                                {isLongReason ? (
+                                  <Pressable
+                                    onPress={(e) => {
+                                      e.stopPropagation();
+                                      setExpandedOffsetReasonIds((prev) => {
+                                        const next = new Set(prev);
+                                        if (next.has(item.id)) next.delete(item.id);
+                                        else next.add(item.id);
+                                        return next;
+                                      });
+                                    }}
+                                    hitSlop={6}
+                                  >
+                                    <Text style={styles.offsetReasonToggle}>
+                                      {isReasonExpanded ? 'Show less' : 'Tap to expand'}
+                                    </Text>
+                                  </Pressable>
+                                ) : null}
+                              </View>
+                            ) : null}
+
+                            {/* Remaining & Expiry Box (matching Offset Balance History) */}
+                            <View style={[styles.offsetExpiryBox, { backgroundColor: expiryTint, borderColor: `${expiryColor}33` }]}>
+                              <View style={styles.offsetExpiryHeader}>
+                                <CalendarDays size={13} color={expiryColor} strokeWidth={2.2} />
+                                <Text style={[styles.offsetExpiryRemaining, { color: remainingColor }]}>
+                                  {effectiveRemaining > 0
+                                    ? `${effectiveRemaining.toFixed(1)}h remaining`
+                                    : 'Credit fully allocated'}
+                                  {allocatedElsewhere > 0 ? ` (${allocatedElsewhere.toFixed(1)}h used in other entry)` : ''}
+                                </Text>
+                              </View>
+                              {formattedExpiryDate ? (
+                                <Text style={[styles.offsetExpiryText, { color: expiryColor }]}>
+                                  {item.remainingDays && item.remainingDays > 0
+                                    ? `Expires on ${formattedExpiryDate} (${item.remainingDays} days left)`
+                                    : `Expires on ${formattedExpiryDate}`}
+                                </Text>
+                              ) : null}
+                              <View style={styles.offsetExpiryTrack}>
+                                <View
+                                  style={[
+                                    styles.offsetExpiryFill,
+                                    {
+                                      width: `${Math.round((remainingRatio <= 0 ? 1 : remainingRatio) * 100)}%`,
+                                      backgroundColor: remainingColor,
+                                    },
+                                  ]}
+                                />
+                              </View>
+                            </View>
+
+                            {/* Footer Row: Date & Status Pill */}
+                            <View style={styles.offsetTxFooterRow}>
+                              <Text style={styles.offsetTxDate}>{formattedDate}</Text>
+                              <View style={styles.offsetStatusApproved}>
+                                <CheckCircle2 size={11} color="#047857" strokeWidth={2.4} />
+                                <Text style={styles.offsetStatusTextApproved}>{statusLabel}</Text>
+                              </View>
+                            </View>
+                          </Pressable>
+                        );
+                      });
+                    })()}
+                  </ScrollView>
+                </View>
+              </View>
+            </Modal>
+          ) : null}
 
           <StoreDutyModal
             visible={storeDutyEntryIndex !== null}
@@ -7739,6 +8435,24 @@ const styles = StyleSheet.create({
     color: '#16a34a',
     flex: 1,
   },
+  offsetInfoBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#f0f9ff',
+    borderWidth: 1,
+    borderColor: '#bae6fd',
+    borderRadius: 8,
+    paddingVertical: 6,
+    paddingHorizontal: 8,
+    marginTop: 4,
+  },
+  offsetInfoBadgeText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#0369a1',
+    flex: 1,
+  },
   offsetWarningCard: {
     backgroundColor: '#fef2f2',
     borderWidth: 1,
@@ -8691,6 +9405,9 @@ const styles = StyleSheet.create({
     fontWeight: fontWeights.bold,
     color: colors.primary,
   },
+  selectOffsetTriggerText: {
+    color: '#047857',
+  },
   selectEventTriggerOptional: {
     fontSize: 11,
     fontWeight: 'normal',
@@ -8738,6 +9455,185 @@ const styles = StyleSheet.create({
     padding: 6,
     borderRadius: 6,
     backgroundColor: '#fef3c7',
+  },
+  offsetRequiredTag: {
+    color: '#94a3b8',
+    fontWeight: 'normal',
+    fontSize: 11,
+  },
+  selectedOffsetCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#f0fdf4',
+    borderWidth: 1,
+    borderColor: '#86efac',
+    borderRadius: 10,
+    padding: 10,
+    gap: 10,
+  },
+  selectedOffsetIconWrap: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
+    backgroundColor: '#dcfce7',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  selectedOffsetTag: {
+    fontSize: 9.5,
+    fontWeight: fontWeights.heavy,
+    letterSpacing: 0.5,
+    color: '#047857',
+  },
+  selectedOffsetSub: {
+    fontSize: 10.5,
+    color: '#065f46',
+    marginTop: 1,
+  },
+  selectedOffsetClearBtn: {
+    padding: 6,
+    borderRadius: 6,
+    backgroundColor: '#dcfce7',
+  },
+  offsetTxCard: {
+    backgroundColor: '#ffffff',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    padding: 14,
+    marginBottom: 10,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.04,
+    shadowRadius: 2,
+    elevation: 1,
+  },
+  offsetTxCardSelected: {
+    borderColor: '#16a34a',
+    borderWidth: 1.5,
+    backgroundColor: '#fafffc',
+  },
+  offsetTxTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  offsetTxLeftGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flex: 1,
+  },
+  offsetTxIconBadge: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    backgroundColor: '#dcfce7',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  offsetTxTitle: {
+    fontSize: 15,
+    lineHeight: 20,
+    fontWeight: fontWeights.bold,
+    color: colors.text,
+  },
+  offsetTxSubtitle: {
+    fontSize: 12,
+    lineHeight: 17,
+    color: colors.muted,
+    fontWeight: fontWeights.medium,
+  },
+  offsetTxAmount: {
+    fontSize: 17,
+    lineHeight: 21,
+    fontWeight: fontWeights.heavy,
+    color: '#16a34a',
+  },
+  offsetReasonBox: {
+    backgroundColor: '#f8fafc',
+    borderLeftWidth: 2,
+    borderLeftColor: '#cbd5e1',
+    paddingVertical: 7,
+    paddingHorizontal: 10,
+    borderRadius: 4,
+    marginTop: 10,
+  },
+  offsetReasonText: {
+    fontSize: 12,
+    lineHeight: 17,
+    color: '#475569',
+    fontStyle: 'italic',
+  },
+  offsetReasonToggle: {
+    fontSize: 10,
+    color: '#64748b',
+    fontWeight: fontWeights.bold,
+    marginTop: 4,
+  },
+  offsetExpiryBox: {
+    marginTop: 9,
+    paddingVertical: 8,
+    paddingHorizontal: 9,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  offsetExpiryHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  offsetExpiryRemaining: {
+    fontSize: 11,
+    lineHeight: 15,
+    fontWeight: fontWeights.bold,
+  },
+  offsetExpiryText: {
+    fontSize: 10.5,
+    lineHeight: 15,
+    fontWeight: fontWeights.medium,
+    marginTop: 2,
+  },
+  offsetExpiryTrack: {
+    height: 7,
+    marginTop: 7,
+    borderRadius: 4,
+    backgroundColor: '#dbeafe',
+    overflow: 'hidden',
+  },
+  offsetExpiryFill: {
+    height: '100%',
+    borderRadius: 3,
+  },
+  offsetTxFooterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 12,
+    paddingTop: 9,
+    borderTopWidth: 1,
+    borderTopColor: '#f1f5f9',
+  },
+  offsetTxDate: {
+    fontSize: 11,
+    color: '#94a3b8',
+    fontWeight: fontWeights.medium,
+  },
+  offsetStatusApproved: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+    backgroundColor: '#ecfdf5',
+    borderWidth: 1,
+    borderColor: '#a7f3d0',
+  },
+  offsetStatusTextApproved: {
+    fontSize: 10,
+    fontWeight: fontWeights.heavy,
+    color: '#047857',
   },
 
   // Event Selection Modal Styles

@@ -20,6 +20,8 @@ export type BalanceHistoryItem = {
   remainingAmount?: number | null;
   remainingDays?: number | null;
   expiryProgress?: number | null;
+  sourceOffsetRequestId?: string | null;
+  sourceOffsetTransactionId?: string | null;
 };
 
 const OFFSET_HISTORY_KEY = 'offset_history_v1';
@@ -62,6 +64,18 @@ function isPendingStatus(status?: string | null): boolean {
   return s === 'pending' || s === 'submitted' || s.includes('pre_approved') || s.includes('pre-approved');
 }
 
+export function parseOffsetSourceRequestIdFromReason(reason?: string | null): string | null {
+  if (!reason) return null;
+  const match = reason.match(/\[OffsetSourceId:\s*([^\]]+)\]/i);
+  return match ? match[1].trim() || null : null;
+}
+
+export function parseOffsetSourceTransactionIdFromReason(reason?: string | null): string | null {
+  if (!reason) return null;
+  const match = reason.match(/\[OffsetSourceTxId:\s*([^\]]+)\]/i);
+  return match ? match[1].trim() || null : null;
+}
+
 function addOffsetExpiryAndFifo(items: BalanceHistoryItem[]): BalanceHistoryItem[] {
   const now = Date.now();
   const lots = items
@@ -70,6 +84,7 @@ function addOffsetExpiryAndFifo(items: BalanceHistoryItem[]): BalanceHistoryItem
         item.type === 'offset' &&
         item.amount > 0 &&
         item.category !== 'use' &&
+        item.category !== 'refund' &&
         !isRejectedOrCancelledStatus(item.status) &&
         !isPendingStatus(item.status),
     )
@@ -85,29 +100,60 @@ function addOffsetExpiryAndFifo(items: BalanceHistoryItem[]): BalanceHistoryItem
     })
     .sort((a, b) => a.earnedAt - b.earnedAt || a.item.id.localeCompare(b.item.id));
 
-  // Consume the oldest valid credit first (FIFO). Expired lots are not available
-  // for newer deductions, but remain visible in history with zero balance.
-  [...items]
+  const lotByRequestId = new Map<string, (typeof lots)[number]>();
+  const lotByTransactionId = new Map<string, (typeof lots)[number]>();
+  lots.forEach((lot) => {
+    if (lot.item.requestId) {
+      lotByRequestId.set(String(lot.item.requestId), lot);
+    }
+    lotByTransactionId.set(String(lot.item.id), lot);
+  });
+
+  const activeDeductions = [...items]
     .filter(
       (item) =>
         item.category === 'use' &&
         item.amount < 0 &&
         !isRejectedOrCancelledStatus(item.status),
     )
-    .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime())
-    .forEach((deduction) => {
-      let remainingToConsume = Math.abs(deduction.amount);
-      const usedAt = new Date(deduction.date).getTime();
+    .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
 
-      for (const lot of lots) {
-        if (remainingToConsume <= 0) break;
-        if (lot.remaining <= 0 || lot.expiresAt.getTime() <= usedAt) continue;
-
-        const consumed = Math.min(lot.remaining, remainingToConsume);
-        lot.remaining -= consumed;
-        remainingToConsume -= consumed;
+  // 1. Apply explicit source-linked deductions directly to their selected offset credit (request or admin credit).
+  const legacyDeductions: typeof activeDeductions = [];
+  activeDeductions.forEach((deduction) => {
+    const explicitSourceId =
+      deduction.sourceOffsetRequestId || parseOffsetSourceRequestIdFromReason(deduction.reason);
+    const explicitSourceTxId =
+      deduction.sourceOffsetTransactionId || parseOffsetSourceTransactionIdFromReason(deduction.reason);
+    const targetLot = explicitSourceId
+      ? lotByRequestId.get(String(explicitSourceId))
+      : explicitSourceTxId
+        ? lotByTransactionId.get(String(explicitSourceTxId))
+        : undefined;
+    if (explicitSourceId || explicitSourceTxId) {
+      if (targetLot) {
+        const consumed = Math.min(targetLot.remaining, Math.abs(deduction.amount));
+        targetLot.remaining = Number(Math.max(0, targetLot.remaining - consumed).toFixed(2));
       }
-    });
+    } else {
+      legacyDeductions.push(deduction);
+    }
+  });
+
+  // 2. Consume the oldest valid credit first (FIFO) for legacy deductions without a specific source request.
+  legacyDeductions.forEach((deduction) => {
+    let remainingToConsume = Math.abs(deduction.amount);
+    const usedAt = new Date(deduction.date).getTime();
+
+    for (const lot of lots) {
+      if (remainingToConsume <= 0) break;
+      if (lot.remaining <= 0 || lot.expiresAt.getTime() <= usedAt) continue;
+
+      const consumed = Math.min(lot.remaining, remainingToConsume);
+      lot.remaining = Number(Math.max(0, lot.remaining - consumed).toFixed(2));
+      remainingToConsume -= consumed;
+    }
+  });
 
   const lotById = new Map(lots.map((lot) => [lot.item.id, lot]));
   return items.map((item) => {
@@ -287,6 +333,8 @@ export async function fetchOffsetHistory(
           reason: row.reason || null,
           dateFrom: row.date_from || null,
           dateTo: row.date_to || null,
+          sourceOffsetRequestId: row.source_offset_request_id || parseOffsetSourceRequestIdFromReason(row.reason),
+          sourceOffsetTransactionId: row.source_offset_transaction_id || parseOffsetSourceTransactionIdFromReason(row.reason),
         });
       });
     }
@@ -403,6 +451,8 @@ export async function fetchOffsetHistory(
           reason: reqDetail?.reason || null,
           dateFrom: reqDetail?.date_from || null,
           dateTo: reqDetail?.date_to || null,
+          sourceOffsetRequestId: parseOffsetSourceRequestIdFromReason(reqDetail?.reason),
+          sourceOffsetTransactionId: parseOffsetSourceTransactionIdFromReason(reqDetail?.reason),
         });
       });
     }
@@ -450,6 +500,8 @@ export async function fetchOffsetHistory(
           reason: item.reason || null,
           dateFrom: item.date_from || null,
           dateTo: item.date_to || null,
+          sourceOffsetRequestId: parseOffsetSourceRequestIdFromReason(item.reason),
+          sourceOffsetTransactionId: parseOffsetSourceTransactionIdFromReason(item.reason),
         });
       }
     }

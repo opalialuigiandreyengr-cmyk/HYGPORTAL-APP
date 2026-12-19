@@ -2607,6 +2607,10 @@ function cleanDisplayReason(reason?: string | null, fallback = 'No reason provid
     .replace(/\[Pre-?Approved(?::\s*[^\]]+)?\]\s*/gi, '')
     .replace(/\[(?:OrigHours|OriginalHours):\s*[\d.]+\s*hrs?\]\s*/gi, '')
     .replace(/\[(?:AdjustmentReason|AdjReason):\s*[^\]]+\]\s*/gi, '')
+    .replace(/\[OffsetSourceId:\s*[^\]]+\]\s*/gi, '')
+    .replace(/\[OffsetSourceTxId:\s*[^\]]+\]\s*/gi, '')
+    .replace(/\[OffsetSource:\s*([^\]]+)\]\s*/gi, '')
+    .replace(/\[OffsetSourceReason:\s*([^\]]+)\]\s*/gi, '')
     .trim();
   return cleaned || fallback;
 }
