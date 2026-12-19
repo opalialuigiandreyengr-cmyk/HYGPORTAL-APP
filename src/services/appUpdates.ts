@@ -7,7 +7,7 @@ import appConfig from '../../app.json';
 export const NATIVE_APP_VERSION =
   Constants.expoConfig?.version ??
   (appConfig as any)?.expo?.version ??
-  '1.7.9';
+  '1.7.10';
 
 export type AppUpdateStatus =
   | 'unsupported'
