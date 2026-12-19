@@ -49,3 +49,4 @@ yarn-error.*
 
 .vercel
 src/lib/env.ts
+src/lib/env.ts
