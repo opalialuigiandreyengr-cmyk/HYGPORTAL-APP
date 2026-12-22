@@ -48,5 +48,3 @@ yarn-error.*
 /android
 
 .vercel
-src/lib/env.ts
-src/lib/env.ts

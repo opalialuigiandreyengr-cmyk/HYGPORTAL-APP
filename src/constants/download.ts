@@ -2,8 +2,8 @@ import { Linking, Platform } from 'react-native';
 
 export const APK_DOWNLOAD_FILENAME = 'hygportal.apk';
 export const APK_DOWNLOAD_URL = 'https://hygportal.vercel.app/hygportal.apk';
-const PWA_SERVICE_WORKER_VERSION = '20261219-v1.7.10';
-export const PWA_VERSION = '1.7.10';
+const PWA_SERVICE_WORKER_VERSION = '20261221-v1.7.11';
+export const PWA_VERSION = '1.7.11';
 
 type InstallPlatform = 'android' | 'ios' | 'other';
 
