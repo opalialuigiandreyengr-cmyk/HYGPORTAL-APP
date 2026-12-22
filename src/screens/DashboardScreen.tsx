@@ -413,7 +413,7 @@ export function DashboardScreen({
     }
     platformAlert(
       'Service Suspended',
-      'Product Charging and Discount is currently suspended.'
+      'Employee Charging & Discount is currently suspended.'
     );
   };
 

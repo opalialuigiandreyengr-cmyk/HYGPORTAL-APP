@@ -39,6 +39,7 @@ type Props = {
   backSubtitle?: string;
   backAccessory?: 'sparkles' | 'info';
   onBackAccessory?: () => void;
+  backRightSlot?: ReactNode;
   onSignOut?: () => void | Promise<void>;
   showNetworkStatus?: boolean;
 };
@@ -66,6 +67,7 @@ export function TopBar({
   backSubtitle,
   backAccessory,
   onBackAccessory,
+  backRightSlot,
   onSignOut,
 }: Props) {
   const insets = useSafeAreaInsets();
@@ -323,7 +325,8 @@ export function TopBar({
           </View>
         )}
 
-        <View style={styles.right}>
+        <View style={[styles.right, backRightSlot ? styles.rightWithSlot : null]}>
+          {backRightSlot}
           {backAccessory === 'sparkles' ? (
             <View style={styles.headerAccessoryIcon}>
               <Sparkles size={20} color={colors.brand.ink} strokeWidth={2.7} />
@@ -864,6 +867,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'flex-end',
     gap: 6,
+  },
+  rightWithSlot: {
+    width: 'auto',
+    minWidth: 86,
+    flexShrink: 0,
   },
   iconBtn: {
     zIndex: 2,

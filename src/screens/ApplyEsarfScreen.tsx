@@ -3431,7 +3431,6 @@ export function ApplyEsarfScreen({
         [{ text: 'OK' }]
       );
       setSubmitStatus(errorMsg);
-      onToast?.({ tone: 'warning', title: 'Photo Proof Required', message: errorMsg });
       return;
     }
 

@@ -3,9 +3,10 @@ import { KeyboardAvoidingView, Modal, Platform, Pressable, RefreshControl, Scrol
 import { StatusBar } from 'expo-status-bar';
 import DateTimePicker, { DateTimePickerEvent } from '@react-native-community/datetimepicker';
 import { UniversalDateTimePicker } from '../components/UniversalDateTimePicker';
-import { AlertTriangle, BadgePercent, CalendarDays, Check, ChevronDown, Plus, ShoppingCart, WifiOff, X } from 'lucide-react-native';
+import { AlertTriangle, BadgePercent, CalendarDays, Check, ChevronDown, History, Plus, Receipt, ShoppingCart, WifiOff, X } from 'lucide-react-native';
 
 import { TopBar } from '../components/TopBar';
+import { PerkHistoryPage } from '../components/PerkHistoryPage';
 import type { AppToastMessage } from '../components/AppToast';
 import { colors, fontWeights, radius, spacing } from '../theme';
 import { platformAlert } from '../utils/platformAlert';
@@ -14,17 +15,24 @@ import {
   DEFAULT_PERK_SERVICE_SETTINGS,
   formatPerkReopenWindowLabel,
   formatPerkReopenWindowsSummary,
+  formatPhpAmount,
   isPerkServiceLiftedForDate,
+  loadMyPayrollDeductions,
   loadPerkAccessStatus,
   loadPerkServiceSettings,
   loadPerkUsage,
   startPerkRequest,
   verifyPerkRequest,
+  type EmployeePayrollDeduction,
   type PerkAccessStatus,
   type PerkProductInput,
   type PerkServiceSettings,
   type PerkUsage,
 } from '../services/perks';
+import {
+  loadMyRequestsCached,
+  type MyRequest,
+} from '../services/requests';
 import { formatDateInput, dateStringToDate } from '../utils/dateTime';
 import { getCacheJSON, setCacheJSON } from '../lib/localCache';
 import { env } from '../lib/env';
@@ -91,6 +99,7 @@ export function ApplyDiscountScreen({
         loadPerkUsage().then((res) => setUsage(res)),
         loadPerkServiceSettings().then((settings) => setPerkServiceSettings(settings)),
         loadPerkAccessStatus().then((status) => setPerkAccessStatus(status)),
+        loadMyPayrollDeductions().then((rows) => setPayrollDeductions(rows)),
         Promise.resolve(onRefresh?.()),
       ]);
     } finally {
@@ -121,6 +130,9 @@ export function ApplyDiscountScreen({
   const [usage, setUsage] = useState<PerkUsage | null>(null);
   const [perkServiceSettings, setPerkServiceSettings] = useState<PerkServiceSettings>(DEFAULT_PERK_SERVICE_SETTINGS);
   const [perkAccessStatus, setPerkAccessStatus] = useState<PerkAccessStatus | null>(null);
+  const [payrollDeductions, setPayrollDeductions] = useState<EmployeePayrollDeduction[]>([]);
+  const [perkRequests, setPerkRequests] = useState<MyRequest[]>([]);
+  const [showPerkHistory, setShowPerkHistory] = useState(false);
   const [emailInput, setEmailInput] = useState('');
   const [showEmailInput, setShowEmailInput] = useState(false);
   const [approvalCode, setApprovalCode] = useState('');
@@ -169,11 +181,32 @@ export function ApplyDiscountScreen({
     return products.filter((product) => product.name.toLowerCase().includes(normalizedQuery));
   }, [productQuery, products]);
 
+  function filterPerkRequests(rows: MyRequest[]): MyRequest[] {
+    return rows.filter((r) => {
+      const code = (r.request_type_code || '').toLowerCase();
+      return (
+        code === 'employee_discount' ||
+        code === 'employee_charge' ||
+        Boolean(r.perk_approval_code || r.perk_benefit)
+      );
+    });
+  }
+
+  function openPerkHistoryModal() {
+    setShowPerkHistory(true);
+  }
+
   useEffect(() => {
     loadInventoryProducts();
     refreshUsage();
     void loadPerkServiceSettings().then((settings) => setPerkServiceSettings(settings));
     void loadPerkAccessStatus().then((status) => setPerkAccessStatus(status));
+    void loadMyPayrollDeductions().then((rows) => setPayrollDeductions(rows));
+    void loadMyRequestsCached()
+      .then((rows) => {
+        if (rows.length > 0) setPerkRequests(filterPerkRequests(rows));
+      })
+      .catch(() => { });
   }, []);
 
   useEffect(() => {
@@ -250,27 +283,21 @@ export function ApplyDiscountScreen({
 
   function showChargeBlockedNotice() {
     const title = perkAccessStatus?.bannerTitle || 'Employee Charge On Hold';
-    const message =
+    const baseMessage =
       perkAccessStatus?.bannerMessage ||
-      'Product Charging is currently on hold for your account. You can still apply for Employee Discount (Cash).';
+      'Employee Charging is currently on hold for your account. You can still apply for Employee Discount (Cash).';
+    const message =
+      perkAccessStatus?.remainingBalance != null
+        ? `${baseMessage} Employee Charge Balance: ${formatPhpAmount(perkAccessStatus.remainingBalance)}.`
+        : baseMessage;
     platformAlert(title, message);
-    onToast?.({
-      tone: 'error',
-      title,
-      message,
-    });
   }
 
   function showSuspendedNotice() {
     const noticeMessage = reopenWindowsSummary
-      ? `Product Charging and Discount is currently suspended (temporarily open on ${reopenWindowsSummary}).`
-      : 'Product Charging and Discount is currently suspended until further notice.';
-    platformAlert('Service Suspended', noticeMessage);
-    onToast?.({
-      tone: 'error',
-      title: 'Service Suspended',
-      message: noticeMessage,
-    });
+      ? `Employee Charging & Discount is currently on hold and applications are disabled. It will temporarily resume on ${reopenWindowsSummary}.`
+      : 'Employee Charging & Discount is currently on hold and applications are disabled until further notice.';
+    platformAlert('Service On Hold', noticeMessage);
   }
 
   function openDatePicker() {
@@ -378,11 +405,6 @@ export function ApplyDiscountScreen({
     if (!isAppOnline()) {
       const modeLabel = mode === 'cash' ? 'Cash Discount' : 'Employee Charge';
       setSubmitStatus('Internet connection required to receive approval code via email.');
-      onToast?.({
-        tone: 'warning',
-        title: 'Internet Connection Required',
-        message: `Applying for ${modeLabel} requires an active internet connection to receive the approval code via email.`,
-      });
       platformAlert(
         'Internet Connection Required',
         `Applying for ${modeLabel} generates a one-time 6-digit approval code sent directly to your registered email in real-time.\n\nPlease connect to Wi-Fi or mobile data to proceed.`,
@@ -403,8 +425,8 @@ export function ApplyDiscountScreen({
 
     if (!isPerkServiceLiftedForDate(perkServiceSettings, transactionDate)) {
       const dateNotCoveredMsg = reopenWindowsSummary
-        ? `Product Charging and Discount is only open for ${reopenWindowsSummary}.`
-        : 'Product Charging and Discount is currently suspended until further notice.';
+        ? `Employee Charging & Discount is only open for ${reopenWindowsSummary}.`
+        : 'Employee Charging & Discount is currently suspended until further notice.';
       setSubmitStatus(
         reopenWindowsSummary
           ? `Transactions are only allowed for ${reopenWindowsSummary}.`
@@ -475,11 +497,6 @@ export function ApplyDiscountScreen({
 
     if (!isAppOnline()) {
       setSubmitStatus('Internet connection required to verify approval code.');
-      onToast?.({
-        tone: 'warning',
-        title: 'Internet Connection Required',
-        message: 'Verifying your approval code requires an active internet connection.',
-      });
       platformAlert(
         'Internet Connection Required',
         'Verifying your approval code and generating your e-receipt requires an active internet connection.\n\nPlease connect to Wi-Fi or mobile data to proceed.',
@@ -518,6 +535,23 @@ export function ApplyDiscountScreen({
     }
   }
 
+  if (showPerkHistory) {
+    return (
+      <PerkHistoryPage
+        name={name}
+        username={username}
+        photoUrl={photoUrl}
+        notificationCount={notificationCount}
+        onAssistant={onAssistant}
+        onNotifications={onNotifications}
+        onClose={() => setShowPerkHistory(false)}
+        initialDeductions={payrollDeductions}
+        initialRequests={perkRequests}
+        initialAccessStatus={perkAccessStatus}
+      />
+    );
+  }
+
   return (
     <View style={styles.root}>
       <StatusBar style="dark" />
@@ -530,6 +564,20 @@ export function ApplyDiscountScreen({
         backTitle="Apply Perks"
         backAccessory="info"
         onBackAccessory={() => setShowPerksNotes(true)}
+        backRightSlot={
+          <Pressable
+            style={({ pressed }) => [
+              styles.perkHistoryHeaderBtn,
+              pressed ? styles.perkHistoryHeaderBtnPressed : null,
+            ]}
+            onPress={openPerkHistoryModal}
+            hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel="Perk History"
+          >
+            <History size={20} color="#0f172a" strokeWidth={2.3} />
+          </Pressable>
+        }
         onMessages={onAssistant ? () => confirmDiscard(onAssistant) : undefined}
         onNotifications={onNotifications ? () => confirmDiscard(onNotifications) : undefined}
       />
@@ -575,7 +623,7 @@ export function ApplyDiscountScreen({
                   <Text style={styles.suspendedBannerText}>
                     {perkServiceSettings.reopenWindows.length > 0 ? (
                       <>
-                        Product Charging &amp; Discount is currently on hold and applications are disabled. It will temporarily resume on{' '}
+                        Employee Charging &amp; Discount is currently on hold and applications are disabled. It will temporarily resume on{' '}
                         {perkServiceSettings.reopenWindows.map((win, idx) => {
                           const total = perkServiceSettings.reopenWindows.length;
                           const separator =
@@ -598,7 +646,7 @@ export function ApplyDiscountScreen({
                         .
                       </>
                     ) : (
-                      'Product Charging & Discount is currently suspended and applications are disabled until further notice.'
+                      'Employee Charging & Discount is currently suspended and applications are disabled until further notice.'
                     )}
                   </Text>
                 </View>
@@ -611,7 +659,7 @@ export function ApplyDiscountScreen({
                 <View style={{ flex: 1 }}>
                   <Text style={styles.liftedBannerTitle}>Suspension Temporarily Lifted</Text>
                   <Text style={styles.liftedBannerText}>
-                    Product Charging and Discount is temporarily open for{' '}
+                    Employee Charging &amp; Discount is temporarily open for{' '}
                     {perkServiceSettings.reopenWindows.map((win, idx) => {
                       const total = perkServiceSettings.reopenWindows.length;
                       const separator =
@@ -638,26 +686,39 @@ export function ApplyDiscountScreen({
             )
           ) : null}
 
+          {Number(perkAccessStatus?.remainingBalance ?? 0) > 3000 ? (
+            <View style={styles.chargeBalanceCard}>
+              <View style={styles.chargeBalanceTopRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.chargeBalanceLabel}>TOTAL EMPLOYEE CHARGE BALANCE</Text>
+                  <Text style={styles.chargeBalanceValue}>
+                    {formatPhpAmount(Number(perkAccessStatus?.remainingBalance ?? 0))}
+                  </Text>
+                  <Text style={styles.chargeBalanceSub}>
+                    Outstanding balance to pay
+                  </Text>
+                </View>
+                <View style={styles.chargeBalanceIconWrap}>
+                  <ShoppingCart size={22} color="#b91c1c" strokeWidth={2.2} />
+                </View>
+              </View>
+            </View>
+          ) : null}
+
           <View style={styles.modeGrid}>
             <ModeCard
               active={mode === 'cash'}
               icon={<BadgePercent size={20} color="#f97316" strokeWidth={2.7} />}
               title="Employee Discount (Cash)"
               detail="15% off, PHP 3,000 yearly cap"
-              onPress={isServiceSuspended ? showSuspendedNotice : () => setMode('cash')}
+              onPress={() => setMode('cash')}
             />
             <ModeCard
               active={mode === 'charge' && !isChargeBlocked}
               icon={<ShoppingCart size={20} color={isChargeBlocked ? '#94a3b8' : colors.primary} strokeWidth={2.7} />}
               title="Employee Charge (Credit)"
               detail={isChargeBlocked ? 'Temporarily on hold for your account' : 'PHP 3,000 per transaction'}
-              onPress={
-                isServiceSuspended
-                  ? showSuspendedNotice
-                  : isChargeBlocked
-                    ? showChargeBlockedNotice
-                    : () => setMode('charge')
-              }
+              onPress={isChargeBlocked ? showChargeBlockedNotice : () => setMode('charge')}
             />
           </View>
 
@@ -673,6 +734,15 @@ export function ApplyDiscountScreen({
                 <Text style={styles.suspendedBannerText}>
                   {perkAccessStatus?.bannerMessage ||
                     'Employee Charge (Credit) is currently on hold for your account. Employee Discount (Cash) remains available.'}
+                  {perkAccessStatus?.remainingBalance != null ? (
+                    <>
+                      {' '}Employee Charge Balance:{' '}
+                      <Text style={styles.suspendedBannerDateBold}>
+                        {formatPhpAmount(perkAccessStatus.remainingBalance)}
+                      </Text>
+                      .
+                    </>
+                  ) : null}
                 </Text>
               </View>
             </View>
@@ -862,7 +932,7 @@ export function ApplyDiscountScreen({
                   >
                     <AlertTriangle size={16} color="#991b1b" strokeWidth={2.5} />
                     <Text style={[styles.submitText, styles.submitTextSuspended]}>
-                      Service Suspended
+                      Service On Hold
                     </Text>
                   </Pressable>
                 ) : (
@@ -1026,13 +1096,15 @@ function ModeCard({
 }) {
   return (
     <Pressable style={[styles.modeCard, active ? styles.modeCardActive : null]} onPress={onPress}>
-      <View style={styles.modeIcon}>{icon}</View>
+      <View style={styles.modeCardTopRow}>
+        <View style={styles.modeIcon}>{icon}</View>
+        <View style={[styles.modeCheck, active ? styles.modeCheckActive : null]}>
+          {active ? <Check size={14} color={colors.brand.ink} strokeWidth={3} /> : null}
+        </View>
+      </View>
       <View style={styles.modeText}>
         <Text style={styles.modeTitle}>{title}</Text>
         <Text style={styles.modeDetail}>{detail}</Text>
-      </View>
-      <View style={[styles.modeCheck, active ? styles.modeCheckActive : null]}>
-        {active ? <Check size={15} color={colors.brand.ink} strokeWidth={3} /> : null}
       </View>
     </Pressable>
   );
@@ -1204,21 +1276,28 @@ const styles = StyleSheet.create({
     fontWeight: fontWeights.heavy,
   },
   modeGrid: {
-    flexDirection: 'column',
+    flexDirection: 'row',
+    alignItems: 'stretch',
     gap: spacing.sm,
     marginBottom: spacing.md,
   },
   modeCard: {
     flex: 1,
-    minHeight: 64,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
+    minWidth: 0,
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    justifyContent: 'space-between',
+    gap: 8,
     borderRadius: radius.md,
     borderWidth: 1,
     borderColor: colors.border,
     backgroundColor: colors.surface,
-    padding: spacing.sm,
+    padding: 12,
+  },
+  modeCardTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
   },
   modeCardActive: {
     borderColor: colors.brand.goldStrong,
@@ -1252,15 +1331,15 @@ const styles = StyleSheet.create({
   },
   modeTitle: {
     color: colors.text,
-    fontSize: 14,
-    lineHeight: 18,
+    fontSize: 13,
+    lineHeight: 17,
     fontWeight: fontWeights.heavy,
   },
   modeDetail: {
-    marginTop: 3,
+    marginTop: 2,
     color: colors.muted,
-    fontSize: 13,
-    lineHeight: 18,
+    fontSize: 11.5,
+    lineHeight: 15,
     fontWeight: fontWeights.medium,
   },
   formCard: {
@@ -1988,5 +2067,263 @@ const styles = StyleSheet.create({
   },
   deadlineStrong: {
     fontWeight: fontWeights.heavy,
+  },
+  historyBannerButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: '#ffffff',
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    paddingHorizontal: spacing.md,
+    paddingVertical: 12,
+    marginBottom: spacing.md,
+  },
+  historyIconBadge: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: '#eff6ff',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  historyBannerTitle: {
+    fontSize: 13.5,
+    fontWeight: fontWeights.heavy,
+    color: colors.brand.ink,
+  },
+  historyBannerSubtitle: {
+    fontSize: 11.5,
+    fontWeight: fontWeights.medium,
+    color: colors.muted,
+    marginTop: 1,
+  },
+  historyEmptyText: {
+    fontSize: 13,
+    color: colors.muted,
+    textAlign: 'center',
+    paddingVertical: spacing.lg,
+  },
+  historyPeriodCard: {
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    borderRadius: 10,
+    marginBottom: 12,
+    overflow: 'hidden',
+  },
+  historyPeriodHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#f8fafc',
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderBottomWidth: 1,
+    borderBottomColor: '#e2e8f0',
+  },
+  historyPeriodTitle: {
+    fontSize: 12.5,
+    fontWeight: fontWeights.heavy,
+    color: '#0f172a',
+    flex: 1,
+  },
+  historyPeriodTotal: {
+    fontSize: 12.5,
+    fontWeight: fontWeights.heavy,
+    color: '#991b1b',
+  },
+  historyItemRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderBottomWidth: 1,
+    borderBottomColor: '#f1f5f9',
+  },
+  historyItemName: {
+    fontSize: 12.5,
+    fontWeight: fontWeights.bold,
+    color: '#0f172a',
+  },
+  historyItemMeta: {
+    fontSize: 11,
+    color: colors.muted,
+    marginTop: 2,
+  },
+  historyItemAmount: {
+    fontSize: 12.5,
+    fontWeight: fontWeights.heavy,
+    color: '#0f172a',
+  },
+  perkHistoryHeaderBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#f1f5f9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  perkHistoryHeaderBtnPressed: {
+    opacity: 0.76,
+    transform: [{ scale: 0.98 }],
+  },
+  chargeBalanceCard: {
+    backgroundColor: '#fef2f2',
+    borderWidth: 1,
+    borderColor: '#fecaca',
+    borderRadius: 16,
+    padding: 14,
+    marginBottom: spacing.md,
+  },
+  chargeBalanceTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+  },
+  chargeBalanceLabel: {
+    fontSize: 11,
+    lineHeight: 15,
+    fontWeight: fontWeights.bold,
+    color: colors.muted,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+  },
+  chargeBalanceValue: {
+    fontSize: 22,
+    lineHeight: 27,
+    fontWeight: fontWeights.heavy,
+    color: '#b91c1c',
+    marginTop: 4,
+    marginBottom: 2,
+  },
+  chargeBalanceSub: {
+    fontSize: 11.5,
+    color: '#991b1b',
+    fontWeight: fontWeights.medium,
+  },
+  chargeBalanceIconWrap: {
+    width: 44,
+    height: 44,
+    borderRadius: 13,
+    backgroundColor: '#fee2e2',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  historyTabBar: {
+    flexDirection: 'row',
+    backgroundColor: '#f1f5f9',
+    borderRadius: radius.md,
+    padding: 3,
+    marginBottom: spacing.sm,
+  },
+  historyTabItem: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 8,
+    borderRadius: radius.md - 2,
+  },
+  historyTabItemActive: {
+    backgroundColor: colors.primary,
+  },
+  historyTabText: {
+    fontSize: 12.5,
+    fontWeight: fontWeights.bold,
+    color: colors.muted,
+  },
+  historyTabTextActive: {
+    color: '#ffffff',
+  },
+  historyLoadingWrap: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: spacing.lg,
+    gap: 6,
+  },
+  perkReqCard: {
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    borderRadius: 10,
+    padding: 12,
+    marginBottom: 10,
+    backgroundColor: '#ffffff',
+  },
+  perkReqHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  perkReqTitle: {
+    fontSize: 13,
+    fontWeight: fontWeights.heavy,
+    color: '#0f172a',
+  },
+  perkReqDate: {
+    fontSize: 11,
+    color: colors.muted,
+    marginTop: 2,
+  },
+  perkReqStatusPill: {
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 6,
+    borderWidth: 1,
+  },
+  perkReqStatusApproved: {
+    backgroundColor: '#ecfdf5',
+    borderColor: '#a7f3d0',
+  },
+  perkReqStatusPending: {
+    backgroundColor: '#fffbeb',
+    borderColor: '#fde68a',
+  },
+  perkReqStatusRejected: {
+    backgroundColor: '#fef2f2',
+    borderColor: '#fecaca',
+  },
+  perkReqStatusText: {
+    fontSize: 9.5,
+    fontWeight: fontWeights.heavy,
+  },
+  perkReqStatusTextApproved: {
+    color: '#047857',
+  },
+  perkReqStatusTextPending: {
+    color: '#b45309',
+  },
+  perkReqStatusTextRejected: {
+    color: '#b91c1c',
+  },
+  perkReqItems: {
+    fontSize: 12,
+    color: '#475569',
+    marginTop: 8,
+    backgroundColor: '#f8fafc',
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    borderRadius: 6,
+  },
+  perkReqTotalsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 8,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: '#f1f5f9',
+  },
+  perkReqMeta: {
+    fontSize: 11,
+    color: colors.muted,
+    fontWeight: fontWeights.medium,
+  },
+  perkReqFinalAmount: {
+    fontSize: 13,
+    fontWeight: fontWeights.heavy,
+    color: '#0f172a',
   },
 });

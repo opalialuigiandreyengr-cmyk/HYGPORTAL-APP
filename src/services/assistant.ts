@@ -131,7 +131,7 @@ export function createAssistantReply(input: string, context: { leaveCreditRemain
     return {
       type: 'answer',
       intent: 'explain_request_type',
-      message: 'Product Charging and Discount is currently suspended until further notice due to the observed abuse of privilege.',
+      message: 'Employee Charging & Discount is currently suspended until further notice due to the observed abuse of privilege.',
     };
   }
 

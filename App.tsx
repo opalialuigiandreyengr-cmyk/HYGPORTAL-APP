@@ -260,7 +260,8 @@ export default function App() {
     isBlocked: false,
     bannerTitle: 'Perks Access On Hold',
     bannerMessage:
-      'Product Charging and Discount is currently on hold. You are temporarily suspended from applying perks due to observed abuse of privilege.',
+      'Employee Charging & Discount is currently on hold. You are temporarily suspended from applying perks due to observed abuse of privilege.',
+    remainingBalance: null,
   });
   const [showPerksBlockedModal, setShowPerksBlockedModal] = useState(false);
   const [biometricEnabled, setBiometricEnabledState] = useState(false);
@@ -1035,12 +1036,12 @@ export default function App() {
   function showDiscountSuspendedNotice() {
     platformAlert(
       'Service Suspended',
-      'Product Charging and Discount is currently suspended until further notice due to the observed abuse of privilege.'
+      'Employee Charging & Discount is currently suspended until further notice due to the observed abuse of privilege.'
     );
     setAppToast({
       tone: 'error',
       title: 'Service Suspended',
-      message: 'Product Charging and Discount is currently suspended until further notice due to the observed abuse of privilege.',
+      message: 'Employee Charging & Discount is currently suspended until further notice due to the observed abuse of privilege.',
     });
   }
 
@@ -2231,7 +2232,7 @@ export default function App() {
                 }}
               >
                 {perkAccessStatus.bannerMessage ||
-                  'Product Charging and Discount is currently on hold. You are temporarily suspended from applying perks due to observed abuse of privilege.'}
+                  'Employee Charging & Discount is currently on hold. You are temporarily suspended from applying perks due to observed abuse of privilege.'}
               </Text>
               <Pressable
                 onPress={() => setShowPerksBlockedModal(false)}

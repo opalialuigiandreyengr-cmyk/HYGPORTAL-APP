@@ -169,11 +169,19 @@ export type PerkAccessStatus = {
   isBlocked: boolean;
   bannerTitle: string;
   bannerMessage: string;
+  remainingBalance: number | null;
 };
+
+export function formatPhpAmount(amount: number): string {
+  return `PHP ${amount.toLocaleString('en-PH', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
 
 const DEFAULT_PERK_HOLD_TITLE = 'Perks Access On Hold';
 const DEFAULT_PERK_HOLD_MESSAGE =
-  'Product Charging and Discount is currently on hold. You are temporarily suspended from applying perks due to observed abuse of privilege.';
+  'Employee Charging & Discount is currently on hold. You are temporarily suspended from applying perks due to observed abuse of privilege.';
 
 export async function loadPerkAccessStatus(): Promise<PerkAccessStatus> {
   const {
@@ -190,6 +198,11 @@ export async function loadPerkAccessStatus(): Promise<PerkAccessStatus> {
 
     const row = Array.isArray(data) ? data[0] : data;
     const isBlocked = Boolean(row?.is_blocked);
+    const rawBalance = row?.remaining_balance;
+    const parsedBalance =
+      rawBalance != null && rawBalance !== '' && !Number.isNaN(Number(rawBalance))
+        ? Number(rawBalance)
+        : null;
     const result: PerkAccessStatus = {
       isBlocked,
       bannerTitle:
@@ -200,6 +213,7 @@ export async function loadPerkAccessStatus(): Promise<PerkAccessStatus> {
         typeof row?.banner_message === 'string' && row.banner_message.trim()
           ? row.banner_message.trim()
           : DEFAULT_PERK_HOLD_MESSAGE,
+      remainingBalance: parsedBalance,
     };
     await setCacheJSON(cacheKey, result);
     return result;
@@ -212,6 +226,7 @@ export async function loadPerkAccessStatus(): Promise<PerkAccessStatus> {
       isBlocked: false,
       bannerTitle: DEFAULT_PERK_HOLD_TITLE,
       bannerMessage: DEFAULT_PERK_HOLD_MESSAGE,
+      remainingBalance: null,
     };
   }
 }
@@ -313,5 +328,51 @@ export async function loadPerkServiceSettings(): Promise<PerkServiceSettings> {
       return cached;
     }
     return DEFAULT_PERK_SERVICE_SETTINGS;
+  }
+}
+
+export type EmployeePayrollDeduction = {
+  id: string;
+  payrollPeriod: string;
+  branch: string | null;
+  trxnDate: string | null;
+  itemDescription: string;
+  refNo: string | null;
+  qtySold: number | null;
+  price: number | null;
+  discountPct: number | null;
+  total: number;
+};
+
+export async function loadMyPayrollDeductions(): Promise<EmployeePayrollDeduction[]> {
+  const {
+    data: { session },
+  } = await supabase.auth.getSession();
+  const userId = session?.user?.id ?? 'anon';
+  const cacheKey = `my_payroll_deductions_v1_${userId}`;
+
+  try {
+    const { data, error } = await supabase.rpc('get_my_payroll_deductions');
+    if (error) {
+      throw error;
+    }
+    const rows = Array.isArray(data) ? data : [];
+    const parsed: EmployeePayrollDeduction[] = rows.map((row: Record<string, unknown>) => ({
+      id: String(row.id ?? ''),
+      payrollPeriod: String(row.payroll_period ?? 'Unspecified Period'),
+      branch: row.branch != null ? String(row.branch) : null,
+      trxnDate: row.trxn_date != null ? String(row.trxn_date) : null,
+      itemDescription: String(row.item_description ?? 'Item'),
+      refNo: row.ref_no != null ? String(row.ref_no) : null,
+      qtySold: row.qty_sold != null ? Number(row.qty_sold) : null,
+      price: row.price != null ? Number(row.price) : null,
+      discountPct: row.discount_pct != null ? Number(row.discount_pct) : null,
+      total: Number(row.total ?? 0),
+    }));
+    await setCacheJSON(cacheKey, parsed);
+    return parsed;
+  } catch {
+    const cached = await getCacheJSON<EmployeePayrollDeduction[]>(cacheKey);
+    return cached ?? [];
   }
 }

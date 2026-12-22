@@ -794,11 +794,6 @@ export function FileOfficialTravelOrderScreen({
   const handleSubmit = async () => {
     if (!isOnline || !isAppOnline()) {
       const actionText = editingRequest ? 'Updating an Official Travel Order' : 'Applying for an Official Travel Order';
-      onToast?.({
-        tone: 'warning',
-        title: 'Internet Connection Required',
-        message: `${actionText} requires an active internet connection. Offline submission is not supported for Travel Orders.`,
-      });
       platformAlert(
         'Internet Connection Required',
         `${actionText} requires an active internet connection to synchronize with the server and notify approvers in real-time.\n\nPlease connect to Wi-Fi or mobile data to proceed.`,
