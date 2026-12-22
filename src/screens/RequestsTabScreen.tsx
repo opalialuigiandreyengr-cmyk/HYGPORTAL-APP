@@ -2634,7 +2634,7 @@ const styles = StyleSheet.create({
   },
   otSummaryCard: {
     borderRadius: radius.md,
-    backgroundColor: '#eff6ff',
+    backgroundColor: colors.surface,
     marginBottom: spacing.sm,
     padding: spacing.sm,
     shadowColor: colors.muted,
